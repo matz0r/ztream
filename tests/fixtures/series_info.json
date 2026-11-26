@@ -1,0 +1,3 @@
+{"seasons":[],"info":{"name":"Show","plot":"A plot","genre":"Drama","releaseDate":"2020-01-01","rating":"8","cast":"A, B"},
+ "episodes":{"2":[{"id":"2001","episode_num":"2","title":"S2E2","container_extension":"mkv","season":2,"info":{"plot":"p"}},{"id":2000,"episode_num":1,"title":"S2E1","container_extension":"mkv","season":"2","info":[]}],
+             "1":[{"id":"1001","episode_num":1,"title":"S1E1","container_extension":"mp4","season":1,"info":{}}]}}
