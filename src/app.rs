@@ -82,19 +82,12 @@ pub struct Session {
     pub profile: Profile,
     pub client: XtreamClient,
     pub auth: AuthResponse,
-    pub tab: ContentKind,
     pub categories: HashMap<ContentKind, Loadable<Vec<Category>>>,
-    pub selected_cat: HashMap<ContentKind, CatKey>,
     pub live: HashMap<CatKey, Loadable<Vec<LiveStream>>>,
     pub vod: HashMap<CatKey, Loadable<Vec<VodStream>>>,
     pub series: HashMap<CatKey, Loadable<Vec<Series>>>,
     pub vod_info: HashMap<i64, Loadable<VodInfo>>,
     pub open_series: Option<OpenSeries>,
-    pub search: String,
-    pub cat_search: String,
-    /// Cached filter result: indices into the current item list.
-    pub filtered: Vec<usize>,
-    pub filter_key: Option<(ContentKind, CatKey, String, usize)>,
     pub epg: Option<EpgState>,
     /// `username@server`, the key for this account's favorites.
     pub fav_account: String,
@@ -126,15 +119,6 @@ impl Session {
             CatKey::Favorites,
             Loadable::Ready(self.favorites.series.clone()),
         );
-        self.filter_key = None;
-    }
-
-    fn favorites_for(&self, kind: ContentKind) -> usize {
-        match kind {
-            ContentKind::Live => self.favorites.live.len(),
-            ContentKind::Movies => self.favorites.movies.len(),
-            ContentKind::Series => self.favorites.series.len(),
-        }
     }
 }
 
@@ -177,9 +161,6 @@ const MAX_RECONNECTS: u32 = 10;
 pub enum Action {
     Connect(Profile),
     Logout,
-    SelectTab(ContentKind),
-    SelectCategory(CatKey),
-    PlayLive(i64),
     PlayMovie(i64),
     OpenSeries(Series),
     CloseSeries,
@@ -194,7 +175,8 @@ pub enum Action {
     ToggleFullscreen,
     ExitFullscreen,
     Stop,
-    Reload,
+    /// Fetch a kind's categories and one of its lists again.
+    Reload(ContentKind, CatKey),
     ToggleFavLive(LiveStream),
     ToggleFavMovie(VodStream),
     ToggleFavSeries(Series),
@@ -216,8 +198,8 @@ pub enum Action {
     DownloadMovie(VodStream),
     /// Episodes of the open series.
     DownloadEpisodes(Vec<Episode>),
-    /// Movies X: open/close the experimental movie browser window.
-    ToggleMoviesX,
+    /// Open/close the Live TV, Movies or Series window.
+    ToggleWindow(ContentKind),
 }
 
 pub struct ZtreamApp {
@@ -243,10 +225,9 @@ pub struct ZtreamApp {
     pub now_playing: Option<NowPlaying>,
     pub status: Option<(String, bool, Instant)>,
     pub fullscreen: bool,
-    pub show_panels: bool,
     /// The settings dialog is open (while connected).
     pub show_settings: bool,
-    /// The favorite-channels sidebar replaces the category/item lists.
+    /// The favorite-channels sidebar is shown.
     pub fav_sidebar: bool,
     /// Drag-and-drop reordering is enabled in the favorites sidebar.
     pub fav_edit: bool,
@@ -262,8 +243,10 @@ pub struct ZtreamApp {
     pub loaded_at: Option<Instant>,
     /// The live channel watched before the current one ("back").
     pub previous_live: Option<(i64, CatKey)>,
-    /// Movies X: experimental movie browser window.
-    pub movies_x: crate::ui::movies_x::MoviesX,
+    /// The content windows (separate OS windows).
+    pub live_win: crate::ui::live_window::LiveWindow,
+    pub movies_win: crate::ui::movies_window::MoviesWindow,
+    pub series_win: crate::ui::series_window::SeriesWindow,
     /// Connecting automatically at startup (shows a splash instead of the profile manager).
     pub auto_connecting: bool,
     pub last_activity: Instant,
@@ -328,7 +311,6 @@ impl ZtreamApp {
             now_playing: None,
             status: None,
             fullscreen: false,
-            show_panels: true,
             show_settings: false,
             fav_sidebar: false,
             fav_edit: false,
@@ -338,7 +320,9 @@ impl ZtreamApp {
             reconnect: None,
             loaded_at: None,
             previous_live: None,
-            movies_x: Default::default(),
+            live_win: Default::default(),
+            movies_win: Default::default(),
+            series_win: Default::default(),
             auto_connecting,
             last_activity: Instant::now(),
             seek_drag: None,
@@ -451,23 +435,8 @@ impl ZtreamApp {
             match resp {
                 Response::Auth(_) => unreachable!(),
                 Response::Categories(kind, r) => {
-                    let first = r
-                        .as_ref()
-                        .ok()
-                        .and_then(|c| c.first())
-                        .map(|c| c.category_id.clone());
+                    // The windows pick their starting category once these are known.
                     s.categories.insert(kind, Loadable::from_result(r));
-                    // On first load start with the favorites, or else the first category.
-                    let first = if s.favorites_for(kind) > 0 {
-                        CatKey::Favorites
-                    } else {
-                        CatKey::from_api(first)
-                    };
-                    if let std::collections::hash_map::Entry::Vacant(e) = s.selected_cat.entry(kind)
-                    {
-                        e.insert(first.clone());
-                        self.request_items(kind, first);
-                    }
                 }
                 Response::Live(cat, r) => {
                     let changed = r
@@ -556,18 +525,12 @@ impl ZtreamApp {
                     profile,
                     client,
                     auth,
-                    tab: ContentKind::Live,
                     categories: HashMap::new(),
-                    selected_cat: HashMap::new(),
                     live: HashMap::new(),
                     vod: HashMap::new(),
                     series: HashMap::new(),
                     vod_info: HashMap::new(),
                     open_series: None,
-                    search: String::new(),
-                    cat_search: String::new(),
-                    filtered: Vec::new(),
-                    filter_key: None,
                     epg: None,
                     fav_account,
                     favorites,
@@ -585,14 +548,21 @@ impl ZtreamApp {
                 }
                 self.session = Some(session);
                 self.show_settings = false;
-                // Movies X: start fresh for the new account, keep the window open.
-                let mx_open = self.movies_x.open;
-                self.movies_x = Default::default();
-                if mx_open {
-                    self.toggle_movies_x();
+                // Start the windows fresh for the new account, keep open ones open.
+                let open = [
+                    (ContentKind::Live, self.live_win.open),
+                    (ContentKind::Movies, self.movies_win.open),
+                    (ContentKind::Series, self.series_win.open),
+                ];
+                self.live_win = Default::default();
+                self.movies_win = Default::default();
+                self.series_win = Default::default();
+                for (kind, was_open) in open {
+                    if was_open {
+                        self.toggle_window(kind);
+                    }
                 }
                 self.login_error = None;
-                self.request_categories(ContentKind::Live);
                 // Fetch the full lists in the background: refreshes stored favorites
                 // (names, logos) and makes "All" instant. Movies/series lists can be
                 // huge, so those are only fetched when there are favorites to refresh.
@@ -669,57 +639,23 @@ impl ZtreamApp {
                 self.fullscreen = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
-            Action::SelectTab(kind) => {
-                self.fav_sidebar = false;
-                self.fav_edit = false;
+            Action::Reload(kind, cat) => {
                 if let Some(s) = &mut self.session {
-                    s.tab = kind;
-                    s.search.clear();
-                    s.cat_search.clear();
-                    let cat = s.selected_cat.get(&kind).cloned();
-                    self.request_categories(kind);
-                    if let Some(cat) = cat {
-                        self.request_items(kind, cat);
-                    }
-                }
-            }
-            Action::SelectCategory(cat) => {
-                if let Some(s) = &mut self.session {
-                    let kind = s.tab;
-                    s.selected_cat.insert(kind, cat.clone());
-                    if kind == ContentKind::Series {
-                        s.open_series = None;
-                    }
-                    self.request_items(kind, cat);
-                }
-            }
-            Action::Reload => {
-                if let Some(s) = &mut self.session {
-                    let kind = s.tab;
-                    let cat = s.selected_cat.get(&kind).cloned();
                     s.categories.remove(&kind);
-                    if let Some(cat) = &cat {
-                        match kind {
-                            ContentKind::Live => drop(s.live.remove(cat)),
-                            ContentKind::Movies => drop(s.vod.remove(cat)),
-                            ContentKind::Series => drop(s.series.remove(cat)),
-                        }
+                    match kind {
+                        ContentKind::Live => drop(s.live.remove(&cat)),
+                        ContentKind::Movies => drop(s.vod.remove(&cat)),
+                        ContentKind::Series => drop(s.series.remove(&cat)),
                     }
                     s.sync_favorite_lists();
                     self.request_categories(kind);
-                    if let Some(cat) = cat {
-                        self.request_items(kind, cat);
-                    }
+                    self.request_items(kind, cat);
                 }
             }
-            Action::PlayLive(stream_id) => self.play_live(stream_id),
             Action::PlayLiveIn(stream_id, cat) => self.play_live_in(stream_id, cat),
             Action::ToggleFavSidebar => {
                 self.fav_sidebar = !self.fav_sidebar;
                 self.fav_edit = false;
-                if self.fav_sidebar {
-                    self.show_panels = true;
-                }
             }
             Action::MoveFavLive { from, to } => {
                 let Some(s) = &mut self.session else { return };
@@ -854,7 +790,7 @@ impl ZtreamApp {
                 self.current_url = None;
                 self.reconnect = None;
             }
-            Action::ToggleMoviesX => self.toggle_movies_x(),
+            Action::ToggleWindow(kind) => self.toggle_window(kind),
             Action::PreviousChannel => {
                 if let Some((id, cat)) = self.previous_live.take() {
                     self.play_live_in(id, cat);
@@ -991,15 +927,17 @@ impl ZtreamApp {
         self.play_live_in(next_id, category);
     }
 
-    /// Play a channel from the currently selected live category.
-    fn play_live(&mut self, stream_id: i64) {
-        let Some(s) = &self.session else { return };
-        let cat_key = s
-            .selected_cat
-            .get(&ContentKind::Live)
-            .cloned()
-            .unwrap_or(CatKey::All);
-        self.play_live_in(stream_id, cat_key);
+    /// Open or close the Live TV, Movies or Series window.
+    pub fn toggle_window(&mut self, kind: ContentKind) {
+        let open = match kind {
+            ContentKind::Live => &mut self.live_win.open,
+            ContentKind::Movies => &mut self.movies_win.open,
+            ContentKind::Series => &mut self.series_win.open,
+        };
+        *open = !*open;
+        if *open {
+            self.request_categories(kind);
+        }
     }
 
     /// Play a channel; PgUp/PgDn will zap within `cat_key`'s list.
@@ -1213,7 +1151,7 @@ impl ZtreamApp {
             self.actions.push(Action::ToggleMute);
         }
         if pressed(Key::Tab) && !self.fullscreen {
-            self.show_panels = !self.show_panels;
+            self.actions.push(Action::ToggleFavSidebar);
         }
         if !live {
             if pressed(Key::ArrowLeft) {
@@ -1282,7 +1220,9 @@ impl eframe::App for ZtreamApp {
             self.main_ui(ui);
             self.settings_modal(&ctx);
             self.downloads_window(&ctx);
-            self.movies_x_window(&ctx); // Movies X
+            self.live_window(&ctx);
+            self.movies_window(&ctx);
+            self.series_window(&ctx);
         } else {
             self.start_screen(ui);
         }

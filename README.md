@@ -3,10 +3,11 @@
 A small desktop player for **Xtream Codes IPTV**, written in Rust:
 [egui](https://github.com/emilk/egui) for the UI and an embedded **libmpv** for playback.
 
-- Live TV with categories, search, short EPG (now/next) and channel zapping
-- Movies (VOD) with info, seeking
-- Series → seasons → episodes
-- Downloads of movies and episodes (download button on Movies X posters, right-click an episode, or "Download season"); saved to the system download folder by default, configurable under Settings → Downloads
+- Live TV, Movies and Series each in their own window, opened from the buttons at the top: categories on the left, search and sort on the right
+- Live TV with short EPG (now/next) and channel zapping; a favorite-channels sidebar (star button or Tab)
+- Movies (VOD) as a poster grid with info, seeking
+- Series as a cover grid → seasons → episodes
+- Downloads of movies and episodes (download button on movie posters, right-click an episode, or "Download season"); saved to the system download folder by default, configurable under Settings → Downloads
 - Several saved provider profiles (`~/.config/ztream/config.toml`, mode 0600; on Windows `%APPDATA%\ztream\config\config.toml`; passwords are stored in plain text)
 
 ## Requirements
@@ -58,7 +59,7 @@ The same from the command line: `ztream --install`, `ztream --uninstall`, `ztrea
 | ↑ / ↓ | Volume |
 | PgUp / PgDn | Previous / next channel |
 | M | Mute |
-| Tab | Show / hide the lists |
+| Tab | Show / hide the favorite channels |
 
 ## Development
 

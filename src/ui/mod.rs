@@ -1,7 +1,10 @@
 mod browser;
+mod catalog;
 mod downloads;
-pub mod movies_x; // Movies X (experimental)
+pub mod live_window;
+pub mod movies_window;
 mod player_view;
+pub mod series_window;
 mod settings;
 pub mod updates;
 
@@ -173,12 +176,6 @@ pub struct RowLogo<'a> {
 /// Channel logo slot for a row of the given height (logos are usually wider than tall).
 pub fn logo_size(height: f32) -> egui::Vec2 {
     egui::vec2(height * 1.5, height * 0.8)
-}
-
-/// Movie poster slot (2:3 portrait) for a row of the given height.
-pub fn poster_size(height: f32) -> egui::Vec2 {
-    let h = height - 6.0;
-    egui::vec2(h * 2.0 / 3.0, h)
 }
 
 /// A list row: favorite star, logo/poster, left-aligned text, optional right text.
