@@ -1,30 +1,15 @@
 use eframe::egui;
 
-use crate::app::{Action, CatKey, NowPlaying, Playing, Session, ZtreamApp};
+use crate::app::{Action, ZtreamApp};
 use crate::xtream::ContentKind;
 
-use super::{RowLogo, fav_row, fmt_date, logo_size, paint_star};
+use super::{fmt_date, paint_star};
 
 impl ZtreamApp {
     pub fn main_ui(&mut self, ui: &mut egui::Ui) {
         let mut actions = Vec::new();
         if !self.fullscreen {
             self.top_bar(ui, &mut actions);
-            if self.fav_sidebar
-                && let Some(s) = &mut self.session
-            {
-                let playing = self.now_playing.as_ref();
-                let logos = &mut self.logos;
-                let edit = &mut self.fav_edit;
-                egui::Panel::left("fav_sidebar")
-                    .resizable(true)
-                    .default_size(400.0)
-                    .size_range(240.0..=640.0)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        favorites_sidebar(ui, s, playing, logos, edit, &mut actions)
-                    });
-            }
             self.info_panel(ui);
         }
         self.video_area(ui, &mut actions);
@@ -44,20 +29,30 @@ impl ZtreamApp {
             .show(ui, |ui| {
                 let rect = ui.max_rect();
 
-                // Center: buttons opening the content windows (highlighted while open).
+                // Center: tabs choosing what the browse window shows (one shared window;
+                // clicking the active tab closes it).
                 let kinds = [ContentKind::Live, ContentKind::Movies, ContentKind::Series];
+                let tip = |open: bool, name: &str| {
+                    if open {
+                        "Close the browse window".to_string()
+                    } else {
+                        format!("Browse {name}")
+                    }
+                };
+                let tips = [
+                    tip(self.live_win.open, "Live TV"),
+                    tip(self.movies_win.open, "movies"),
+                    tip(self.series_win.open, "series"),
+                ];
                 let tabs = [
                     Segment::new(TabIcon::Live, Some("Live TV"), self.live_win.open)
-                        .tooltip("Open the Live TV window"),
+                        .tooltip(&tips[0]),
                     Segment::new(TabIcon::Movies, Some("Movies"), self.movies_win.open)
-                        .tooltip("Open the Movies window"),
+                        .tooltip(&tips[1]),
                     Segment::new(TabIcon::Series, Some("Series"), self.series_win.open)
-                        .tooltip("Open the Series window"),
+                        .tooltip(&tips[2]),
                 ];
-                let fav = [Segment::new(TabIcon::Star, None, self.fav_sidebar)
-                    .tooltip("Favorite channels (Tab)")];
-                const GAP: f32 = 10.0;
-                let center_w = segment_group_width(ui, &tabs) + GAP + segment_group_width(ui, &fav);
+                let center_w = segment_group_width(ui, &tabs);
                 let center = egui::Rect::from_center_size(
                     rect.center(),
                     egui::vec2(center_w, rect.height()),
@@ -67,12 +62,8 @@ impl ZtreamApp {
                         .max_rect(center)
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                cui.spacing_mut().item_spacing.x = GAP;
                 if let Some(i) = segment_group(&mut cui, "tabs", &tabs) {
                     actions.push(Action::ToggleWindow(kinds[i]));
-                }
-                if segment_group(&mut cui, "fav", &fav).is_some() {
-                    actions.push(Action::ToggleFavSidebar);
                 }
 
                 // Left: logo + account.
@@ -131,6 +122,8 @@ impl ZtreamApp {
                     n => format!("Downloads ({n} active)"),
                 };
                 let toggles = [
+                    Segment::new(TabIcon::Manage, None, self.manage_win.open)
+                        .tooltip("Sort & filter channels and categories"),
                     Segment::new(TabIcon::Download, None, self.show_downloads).tooltip(&dl_tip),
                     Segment::new(TabIcon::Settings, None, self.show_settings).tooltip("Settings"),
                 ];
@@ -147,7 +140,10 @@ impl ZtreamApp {
                 // Badge with the number of active downloads.
                 if active > 0 {
                     let seg = egui::Rect::from_min_size(
-                        egui::pos2(slot.left() + GROUP_PAD, slot.center().y - TAB_H / 2.0),
+                        egui::pos2(
+                            slot.left() + GROUP_PAD + ICON_SEG_W,
+                            slot.center().y - TAB_H / 2.0,
+                        ),
                         egui::vec2(ICON_SEG_W, TAB_H),
                     );
                     let c = seg.right_top() + egui::vec2(-8.0, 7.0);
@@ -162,8 +158,9 @@ impl ZtreamApp {
                     );
                 }
                 match segment_group(&mut gui, "toggles", &toggles) {
-                    Some(0) => self.show_downloads = !self.show_downloads,
-                    Some(1) => {
+                    Some(0) => actions.push(Action::ToggleManager),
+                    Some(1) => self.show_downloads = !self.show_downloads,
+                    Some(2) => {
                         self.show_settings = true;
                         self.login_error = None;
                         self.playback_draft = self.config.playback.clone();
@@ -186,17 +183,21 @@ impl ZtreamApp {
 }
 
 #[derive(Clone, Copy)]
-enum TabIcon {
+pub(super) enum TabIcon {
     Live,
     Movies,
     Series,
     Settings,
     Star,
     Download,
+    Manage,
+    List,
+    Sort,
+    Filter,
 }
 
 /// One button of a segmented control: icon, optional label, selected state.
-struct Segment<'a> {
+pub(super) struct Segment<'a> {
     icon: TabIcon,
     label: Option<&'a str>,
     selected: bool,
@@ -204,7 +205,7 @@ struct Segment<'a> {
 }
 
 impl<'a> Segment<'a> {
-    fn new(icon: TabIcon, label: Option<&'a str>, selected: bool) -> Self {
+    pub(super) fn new(icon: TabIcon, label: Option<&'a str>, selected: bool) -> Self {
         Self {
             icon,
             label,
@@ -212,7 +213,7 @@ impl<'a> Segment<'a> {
             tooltip: None,
         }
     }
-    fn tooltip(mut self, tip: &'a str) -> Self {
+    pub(super) fn tooltip(mut self, tip: &'a str) -> Self {
         self.tooltip = Some(tip);
         self
     }
@@ -242,12 +243,12 @@ fn segment_width(ui: &egui::Ui, seg: &Segment) -> f32 {
     }
 }
 
-fn segment_group_width(ui: &egui::Ui, segs: &[Segment]) -> f32 {
+pub(super) fn segment_group_width(ui: &egui::Ui, segs: &[Segment]) -> f32 {
     segs.iter().map(|s| segment_width(ui, s)).sum::<f32>() + GROUP_PAD * 2.0
 }
 
 /// A pill-shaped segmented control; returns the index of the clicked segment.
-fn segment_group(ui: &mut egui::Ui, id: &str, segs: &[Segment]) -> Option<usize> {
+pub(super) fn segment_group(ui: &mut egui::Ui, id: &str, segs: &[Segment]) -> Option<usize> {
     let w = segment_group_width(ui, segs);
     let (group, _) =
         ui.allocate_exact_size(egui::vec2(w, TAB_H + GROUP_PAD * 2.0), egui::Sense::hover());
@@ -363,6 +364,42 @@ fn paint_icon(p: &egui::Painter, r: egui::Rect, icon: TabIcon, color: egui::Colo
                 stroke,
             );
         }
+        TabIcon::List => {
+            // Bulleted list.
+            for y in [-5.5, 0.0, 5.5] {
+                p.circle_filled(pt(-6.5, y), 1.6 * s, color);
+                p.line_segment([pt(-3.0, y), pt(8.0, y)], stroke);
+            }
+        }
+        TabIcon::Sort => {
+            // Arrow up and arrow down side by side.
+            p.line_segment([pt(-4.0, 7.5), pt(-4.0, -7.5)], stroke);
+            p.line(vec![pt(-7.5, -4.0), pt(-4.0, -7.5), pt(-0.5, -4.0)], stroke);
+            p.line_segment([pt(4.0, -7.5), pt(4.0, 7.5)], stroke);
+            p.line(vec![pt(0.5, 4.0), pt(4.0, 7.5), pt(7.5, 4.0)], stroke);
+        }
+        TabIcon::Filter => {
+            // Funnel.
+            p.line(
+                vec![
+                    pt(-8.0, -7.0),
+                    pt(8.0, -7.0),
+                    pt(2.0, 0.5),
+                    pt(2.0, 7.5),
+                    pt(-2.0, 5.5),
+                    pt(-2.0, 0.5),
+                    pt(-8.0, -7.0),
+                ],
+                stroke,
+            );
+        }
+        TabIcon::Manage => {
+            // Sliders: three lines with knobs at different positions.
+            for (y, x) in [(-5.5, 3.0), (0.0, -3.0), (5.5, 1.0)] {
+                p.line_segment([pt(-8.0, y), pt(8.0, y)], stroke);
+                p.circle_filled(pt(x, y), 2.4 * s, color);
+            }
+        }
         TabIcon::Settings => {
             // Gear: eight teeth around a ring.
             for i in 0..8 {
@@ -377,189 +414,4 @@ fn paint_icon(p: &egui::Painter, r: egui::Rect, icon: TabIcon, color: egui::Colo
             p.circle_stroke(c, 2.2 * s, Stroke::new(1.6 * s, color));
         }
     }
-}
-
-/// Height of the header row.
-const HEADER_H: f32 = 24.0;
-
-/// Section title on the left, optional widgets on the right.
-fn column_header(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(6.0);
-    let size = egui::vec2(ui.available_width(), HEADER_H);
-    ui.allocate_ui_with_layout(
-        size,
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.label(
-                egui::RichText::new(title)
-                    .small()
-                    .strong()
-                    .color(ui.visuals().weak_text_color()),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
-        },
-    );
-    ui.add_space(2.0);
-}
-
-/// The favorite-channels sidebar: play in favorites order, or reorder by drag and drop.
-fn favorites_sidebar(
-    ui: &mut egui::Ui,
-    s: &mut Session,
-    playing: Option<&NowPlaying>,
-    logos: &mut crate::logos::Logos,
-    edit: &mut bool,
-    actions: &mut Vec<Action>,
-) {
-    let count = s.favorites.live.len();
-    column_header(ui, "FAVORITE CHANNELS", |ui| {
-        if count > 1 {
-            let label = if *edit { "Done" } else { "Edit" };
-            let btn = egui::Button::new(egui::RichText::new(label).small())
-                .corner_radius(10.0)
-                .selected(*edit);
-            if ui
-                .add(btn)
-                .on_hover_text("Reorder by drag and drop")
-                .clicked()
-            {
-                *edit = !*edit;
-            }
-        }
-        ui.label(
-            egui::RichText::new(format!("{count}"))
-                .small()
-                .color(ui.visuals().weak_text_color()),
-        );
-    });
-    ui.separator();
-
-    if count == 0 {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new("No favorite channels yet").strong());
-        ui.label(
-            egui::RichText::new("Star channels in the Live TV window, or press S while watching.")
-                .weak(),
-        );
-        return;
-    }
-
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-    let row_h = 34.0;
-    let favs = s.favorites.live.clone();
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        // In edit mode the row gap becomes part of each row (so drops never fall
-        // between rows) while keeping exactly the same row positions as normal mode.
-        let gap = ui.spacing().item_spacing.y;
-        if *edit {
-            ui.spacing_mut().item_spacing.y = 0.0;
-        }
-        for (i, ch) in favs.iter().enumerate() {
-            let tex = logos.get(ch.stream_icon.as_deref());
-            let text = match ch.num {
-                Some(n) => format!("{n:>4}  {}", ch.name),
-                None => ch.name.clone(),
-            };
-            let sel = matches!(playing, Some(NowPlaying { what: Playing::Live { stream_id, .. }, .. }) if *stream_id == ch.stream_id);
-
-            if !*edit {
-                let logo = RowLogo { tex, fallback: &ch.name, size: logo_size(row_h) };
-                let (r, star) = fav_row(ui, sel, &text, row_h, true, logo, "");
-                if star {
-                    actions.push(Action::ToggleFavLive(ch.clone()));
-                } else if r.clicked() {
-                    actions.push(Action::PlayLiveIn(ch.stream_id, CatKey::Favorites));
-                }
-                continue;
-            }
-
-            // Edit mode: the whole row is a drag source carrying its index.
-            let id = egui::Id::unique(("ztream_fav_drag", ch.stream_id));
-            let resp = ui
-                .dnd_drag_source(id, i, |ui| edit_row(ui, &text, &ch.name, tex, row_h, gap, sel))
-                .response;
-
-            // Drop target: insert above or below this row depending on the pointer.
-            if let (Some(dragged), Some(pos)) =
-                (resp.dnd_hover_payload::<usize>(), ui.ctx().pointer_interact_pos())
-            {
-                let below = pos.y > resp.rect.center().y;
-                let y = if below { resp.rect.bottom() } else { resp.rect.top() };
-                if *dragged != i {
-                    ui.painter().hline(
-                        resp.rect.x_range(),
-                        y,
-                        egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
-                    );
-                }
-                if let Some(from) = resp.dnd_release_payload::<usize>() {
-                    let to = if below { i + 1 } else { i };
-                    actions.push(Action::MoveFavLive { from: *from, to });
-                }
-            }
-        }
-    });
-}
-
-/// A reorderable row: grip handle, logo, name.
-fn edit_row(
-    ui: &mut egui::Ui,
-    text: &str,
-    fallback: &str,
-    tex: Option<&egui::TextureHandle>,
-    height: f32,
-    gap: f32,
-    selected: bool,
-) {
-    let (outer, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height + gap),
-        egui::Sense::hover(),
-    );
-    // The visible row, matching a normal-mode row's rect.
-    let rect = egui::Rect::from_min_size(outer.min, egui::vec2(outer.width(), height));
-    let p = ui.painter();
-    let visuals = ui.visuals();
-    let fill = if selected {
-        visuals.selection.bg_fill
-    } else if resp.hovered() {
-        visuals.widgets.hovered.weak_bg_fill
-    } else {
-        egui::Color32::from_gray(30)
-    };
-    p.rect_filled(rect, visuals.widgets.inactive.corner_radius, fill);
-
-    // Grip: two columns of dots.
-    let grip_x = rect.left() + 14.0;
-    for dx in [-3.0, 3.0] {
-        for dy in [-6.0, 0.0, 6.0] {
-            p.circle_filled(
-                egui::pos2(grip_x + dx, rect.center().y + dy),
-                1.6,
-                egui::Color32::from_gray(150),
-            );
-        }
-    }
-
-    let logo_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 30.0, rect.center().y - height * 0.4),
-        logo_size(height),
-    );
-    match tex {
-        Some(tex) => crate::logos::paint_fitted(p, logo_rect, tex),
-        None => crate::logos::paint_badge(p, logo_rect, fallback),
-    }
-
-    let text_pos = egui::pos2(logo_rect.right() + 10.0, rect.center().y);
-    let max_w = (rect.right() - text_pos.x - 8.0).max(0.0);
-    let galley = egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        max_w,
-        egui::TextStyle::Button,
-    );
-    p.galley(
-        text_pos - egui::vec2(0.0, galley.size().y / 2.0),
-        galley,
-        visuals.text_color(),
-    );
 }

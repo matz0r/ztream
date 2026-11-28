@@ -1,5 +1,5 @@
-//! The Series window: a cover grid of the series in a category and, once one is
-//! opened, its seasons and episodes, in its own native window.
+//! The Series view: a cover grid of the series in a category and, once one is
+//! opened, its seasons and episodes, shown in the browse window.
 
 use eframe::egui;
 
@@ -8,7 +8,7 @@ use super::{list_row, star_button};
 use crate::app::{Action, CatKey, Loadable, NowPlaying, Playing, ZtreamApp};
 use crate::xtream::{ContentKind, Series};
 
-/// State of the Series window. The opened series lives in the session
+/// State of the Series view. The opened series lives in the session
 /// (`Session::open_series`), since playing and downloading episodes use it.
 #[derive(Default)]
 pub struct SeriesWindow {
@@ -19,64 +19,63 @@ pub struct SeriesWindow {
     sort: NameSort,
     /// Cached search + sort result: indices into the current category's list.
     filtered: Vec<usize>,
-    filter_key: Option<(CatKey, String, usize, NameSort)>,
+    filter_key: Option<(CatKey, String, usize, NameSort, (u64, bool))>,
 }
 
 impl ZtreamApp {
-    /// Draw the Series window (a separate OS window) if it is open.
-    pub fn series_window(&mut self, ctx: &egui::Context) {
-        if !self.series_win.open || self.session.is_none() {
+    /// Draw the Series view (inside the browse window).
+    pub fn series_view(&mut self, ui: &mut egui::Ui) {
+        if self.session.is_none() {
             return;
         }
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("ztream_series"),
-            catalog::viewport("Series", "ztream-series"),
-            |ui, _class| {
-                if ui.ctx().input(|i| i.viewport().close_requested()) {
-                    self.series_win.open = false;
-                    return;
-                }
-                if self.series_win.category.is_none()
-                    && let Some(cat) = self
-                        .session
-                        .as_ref()
-                        .and_then(|s| catalog::first_category(s, ContentKind::Series))
-                {
-                    self.series_select(cat);
-                }
-                catalog::category_panel(ui, "series_categories", |ui| {
-                    let Some(s) = &self.session else { return };
-                    let w = &mut self.series_win;
-                    let click = catalog::category_column(
-                        ui,
-                        s,
-                        ContentKind::Series,
-                        &mut w.cat_search,
-                        w.category.as_ref(),
-                        "All series",
-                    );
-                    if click.reload {
-                        let cat = w.category.clone().unwrap_or(CatKey::All);
-                        self.actions.push(Action::Reload(ContentKind::Series, cat));
-                    }
-                    if let Some(cat) = click.selected {
-                        self.series_select(cat);
-                        self.actions.push(Action::CloseSeries);
-                    }
-                });
-                egui::CentralPanel::default().show(ui, |ui| {
-                    if self
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| s.open_series.is_some())
-                    {
-                        self.series_detail(ui);
-                    } else {
-                        self.series_list(ui);
-                    }
-                });
-            },
-        );
+        // The category was hidden (or locked) in the meantime: start over.
+        if let (Some(CatKey::Id(id)), Some(s)) = (&self.series_win.category, &self.session)
+            && !s.cat_visible(ContentKind::Series, id)
+        {
+            self.series_win.category = None;
+        }
+        if self.series_win.category.is_none()
+            && let Some(cat) = self
+                .session
+                .as_ref()
+                .and_then(|s| catalog::first_category(s, ContentKind::Series))
+        {
+            self.series_select(cat);
+        }
+        catalog::category_panel(ui, "series_categories", |ui| {
+            let Some(s) = &self.session else { return };
+            let w = &mut self.series_win;
+            let click = catalog::category_column(
+                ui,
+                s,
+                ContentKind::Series,
+                &mut w.cat_search,
+                w.category.as_ref(),
+                "All series",
+            );
+            if click.reload {
+                let cat = w.category.clone().unwrap_or(CatKey::All);
+                self.actions.push(Action::Reload(ContentKind::Series, cat));
+            }
+            if click.lock {
+                self.toggle_lock();
+            }
+            if let Some(cat) = click.selected {
+                self.series_select(cat);
+                self.actions.push(Action::CloseSeries);
+            }
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.open_series.is_some())
+            {
+                self.series_detail(ui);
+            } else {
+                self.series_list(ui);
+            }
+        });
     }
 
     fn series_select(&mut self, cat: CatKey) {
@@ -105,9 +104,24 @@ impl ZtreamApp {
 
         let w = &mut self.series_win;
         let query = w.search.trim().to_lowercase();
-        let key = (cat.clone(), query.clone(), list.len(), w.sort);
+        let key = (
+            cat.clone(),
+            query.clone(),
+            list.len(),
+            w.sort,
+            s.curation_key(),
+        );
         if w.filter_key.as_ref() != Some(&key) {
             let mut filtered = catalog::filter_by_name(list, |x| &x.name, &query);
+            // Without hidden entries, in the user's order (the sort below overrides it).
+            s.curate_items(
+                ContentKind::Series,
+                &cat,
+                list,
+                |x| x.series_id,
+                &mut filtered,
+                true,
+            );
             w.sort.apply(list, |x| &x.name, &mut filtered);
             w.filtered = filtered;
             w.filter_key = Some(key);
@@ -187,18 +201,19 @@ impl ZtreamApp {
         let playing = self.now_playing.as_ref();
         let actions = &mut self.actions;
 
-        ui.add_space(6.0);
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if ui.button("‹ Back").clicked() {
+            if crate::ui::manage::pill_button(ui, "‹  Back", false).clicked() {
                 actions.push(Action::CloseSeries);
             }
-            ui.heading(&open.series.name);
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(&open.series.name).size(22.0).strong());
             let is_fav = s.is_fav_series(open.series.series_id);
-            if star_button(ui, is_fav, 24.0).clicked() {
+            if star_button(ui, is_fav, 28.0).clicked() {
                 actions.push(Action::ToggleFavSeries(open.series.clone()));
             }
         });
-        ui.separator();
+        ui.add_space(12.0);
 
         let info = match &open.info {
             Loadable::Loading => {
@@ -265,24 +280,21 @@ impl ZtreamApp {
             .map(Vec::as_slice)
             .unwrap_or_default();
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("series_season")
-                .selected_text(format!("Season {season}"))
-                .show_ui(ui, |ui| {
-                    for (&n, eps) in &info.episodes {
-                        if ui
-                            .selectable_label(
-                                n == season,
-                                format!("Season {n}  ({} episodes)", eps.len()),
-                            )
-                            .clicked()
-                        {
-                            actions.push(Action::SelectSeason(n));
-                        }
-                    }
-                });
+            let options: Vec<(i64, String)> = info
+                .episodes
+                .iter()
+                .map(|(&n, eps)| (n, format!("Season {n}  ·  {} episodes", eps.len())))
+                .collect();
+            let mut picked = season;
+            if catalog::pill_select(ui, "series_season", "Season", 280.0, &options, &mut picked) {
+                actions.push(Action::SelectSeason(picked));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(!eps.is_empty(), egui::Button::new("Download season"))
+                    .add_enabled_ui(!eps.is_empty(), |ui| {
+                        crate::ui::manage::pill_button(ui, "Download season", false)
+                    })
+                    .inner
                     .on_hover_text("Download all episodes of this season")
                     .clicked()
                 {
@@ -293,7 +305,7 @@ impl ZtreamApp {
         ui.separator();
 
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        let row_h = 30.0;
+        let row_h = 38.0;
         egui::ScrollArea::vertical()
             .id_salt("series_episodes")
             .auto_shrink(false)

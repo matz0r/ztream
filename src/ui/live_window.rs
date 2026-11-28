@@ -1,13 +1,12 @@
-//! The Live TV window: the channels of a category, in its own native window.
+//! The Live TV view: the channels of a category, shown in the browse window.
 
 use eframe::egui;
 
 use super::catalog::{self, NameSort};
-use super::{RowLogo, fav_row, logo_size};
 use crate::app::{Action, CatKey, Loadable, NowPlaying, Playing, ZtreamApp};
 use crate::xtream::{ContentKind, LiveStream};
 
-/// State of the Live TV window.
+/// State of the Live TV view.
 #[derive(Default)]
 pub struct LiveWindow {
     pub open: bool,
@@ -17,56 +16,52 @@ pub struct LiveWindow {
     sort: NameSort,
     /// Cached search + sort result: indices into the current category's list.
     filtered: Vec<usize>,
-    filter_key: Option<(CatKey, String, usize, NameSort)>,
+    filter_key: Option<(CatKey, String, usize, NameSort, (u64, bool))>,
 }
 
-/// Height of a channel row (fits the logo).
-const ROW_H: f32 = 36.0;
-
 impl ZtreamApp {
-    /// Draw the Live TV window (a separate OS window) if it is open.
-    pub fn live_window(&mut self, ctx: &egui::Context) {
-        if !self.live_win.open || self.session.is_none() {
+    /// Draw the Live TV view (inside the browse window).
+    pub fn live_view(&mut self, ui: &mut egui::Ui) {
+        if self.session.is_none() {
             return;
         }
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("ztream_live"),
-            catalog::viewport("Live TV", "ztream-live"),
-            |ui, _class| {
-                if ui.ctx().input(|i| i.viewport().close_requested()) {
-                    self.live_win.open = false;
-                    return;
-                }
-                if self.live_win.category.is_none()
-                    && let Some(cat) = self
-                        .session
-                        .as_ref()
-                        .and_then(|s| catalog::first_category(s, ContentKind::Live))
-                {
-                    self.live_select(cat);
-                }
-                catalog::category_panel(ui, "live_categories", |ui| {
-                    let Some(s) = &self.session else { return };
-                    let w = &mut self.live_win;
-                    let click = catalog::category_column(
-                        ui,
-                        s,
-                        ContentKind::Live,
-                        &mut w.cat_search,
-                        w.category.as_ref(),
-                        "All channels",
-                    );
-                    if click.reload {
-                        let cat = w.category.clone().unwrap_or(CatKey::All);
-                        self.actions.push(Action::Reload(ContentKind::Live, cat));
-                    }
-                    if let Some(cat) = click.selected {
-                        self.live_select(cat);
-                    }
-                });
-                egui::CentralPanel::default().show(ui, |ui| self.live_list(ui));
-            },
-        );
+        // The category was hidden (or locked) in the meantime: start over.
+        if let (Some(CatKey::Id(id)), Some(s)) = (&self.live_win.category, &self.session)
+            && !s.cat_visible(ContentKind::Live, id)
+        {
+            self.live_win.category = None;
+        }
+        if self.live_win.category.is_none()
+            && let Some(cat) = self
+                .session
+                .as_ref()
+                .and_then(|s| catalog::first_category(s, ContentKind::Live))
+        {
+            self.live_select(cat);
+        }
+        catalog::category_panel(ui, "live_categories", |ui| {
+            let Some(s) = &self.session else { return };
+            let w = &mut self.live_win;
+            let click = catalog::category_column(
+                ui,
+                s,
+                ContentKind::Live,
+                &mut w.cat_search,
+                w.category.as_ref(),
+                "All channels",
+            );
+            if click.reload {
+                let cat = w.category.clone().unwrap_or(CatKey::All);
+                self.actions.push(Action::Reload(ContentKind::Live, cat));
+            }
+            if click.lock {
+                self.toggle_lock();
+            }
+            if let Some(cat) = click.selected {
+                self.live_select(cat);
+            }
+        });
+        egui::CentralPanel::default().show(ui, |ui| self.live_list(ui));
     }
 
     fn live_select(&mut self, cat: CatKey) {
@@ -95,9 +90,24 @@ impl ZtreamApp {
 
         let w = &mut self.live_win;
         let query = w.search.trim().to_lowercase();
-        let key = (cat.clone(), query.clone(), list.len(), w.sort);
+        let key = (
+            cat.clone(),
+            query.clone(),
+            list.len(),
+            w.sort,
+            s.curation_key(),
+        );
         if w.filter_key.as_ref() != Some(&key) {
             let mut filtered = catalog::filter_by_name(list, |c| &c.name, &query);
+            // Without hidden entries, in the user's order (the sort below overrides it).
+            s.curate_items(
+                ContentKind::Live,
+                &cat,
+                list,
+                |c| c.stream_id,
+                &mut filtered,
+                true,
+            );
             w.sort.apply(list, |c| &c.name, &mut filtered);
             w.filtered = filtered;
             w.filter_key = Some(key);
@@ -143,38 +153,32 @@ impl ZtreamApp {
             }) => Some(*stream_id),
             _ => None,
         };
-        ui.add_space(4.0);
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-            ui,
-            ROW_H,
-            channels.len(),
-            |ui, range| {
-                for ch in &channels[range] {
-                    let is_fav = self
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| s.is_fav_live(ch.stream_id));
-                    let text = match ch.num {
-                        Some(n) => format!("{n:>4}  {}", ch.name),
-                        None => ch.name.clone(),
-                    };
-                    let logo = RowLogo {
-                        tex: self.logos.get(ch.stream_icon.as_deref()),
-                        fallback: &ch.name,
-                        size: logo_size(ROW_H),
-                    };
-                    let selected = playing == Some(ch.stream_id);
-                    let (row, star) = fav_row(ui, selected, &text, ROW_H, is_fav, logo, "");
-                    if star {
-                        self.actions.push(Action::ToggleFavLive(ch.clone()));
-                    } else if row.clicked() {
-                        // PgUp/PgDn then zap within this category.
-                        self.actions
-                            .push(Action::PlayLiveIn(ch.stream_id, cat.clone()));
-                    }
-                }
-            },
-        );
+        ui.add_space(8.0);
+        // Logo cards: wider than tall, like the logos themselves.
+        let grid = catalog::Grid::with(ui, 170.0, 0.68);
+        grid.show(ui, channels.len(), |ui, i| {
+            let ch = &channels[i];
+            let is_fav = self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.is_fav_live(ch.stream_id));
+            let logo = self.logos.get(ch.stream_icon.as_deref()).cloned();
+            let click = catalog::channel_card(
+                ui,
+                &ch.name,
+                ch.num,
+                grid.card,
+                logo.as_ref(),
+                is_fav,
+                playing == Some(ch.stream_id),
+            );
+            if click.star {
+                self.actions.push(Action::ToggleFavLive(ch.clone()));
+            } else if click.card.clicked() {
+                // PgUp/PgDn then zap within this category.
+                self.actions
+                    .push(Action::PlayLiveIn(ch.stream_id, cat.clone()));
+            }
+        });
     }
 }

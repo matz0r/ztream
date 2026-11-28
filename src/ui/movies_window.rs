@@ -1,4 +1,4 @@
-//! The Movies window: a poster grid of the movies in a category, in its own native window.
+//! The Movies view: a poster grid of the movies in a category, shown in the browse window.
 
 use eframe::egui;
 
@@ -6,7 +6,7 @@ use super::catalog::{self, Grid};
 use crate::app::{Action, CatKey, Loadable, NowPlaying, Playing, ZtreamApp};
 use crate::xtream::{ContentKind, VodStream};
 
-/// State of the Movies window.
+/// State of the Movies view.
 #[derive(Default)]
 pub struct MoviesWindow {
     pub open: bool,
@@ -16,7 +16,7 @@ pub struct MoviesWindow {
     sort: Sort,
     /// Cached search + sort result: indices into the current category's list.
     filtered: Vec<usize>,
-    filter_key: Option<(CatKey, String, usize, Sort)>,
+    filter_key: Option<(CatKey, String, usize, Sort, (u64, bool))>,
 }
 
 /// Sort orders offered in the dropdown (what the Xtream data supports).
@@ -70,49 +70,48 @@ impl Sort {
 }
 
 impl ZtreamApp {
-    /// Draw the Movies window (a separate OS window) if it is open.
-    pub fn movies_window(&mut self, ctx: &egui::Context) {
-        if !self.movies_win.open || self.session.is_none() {
+    /// Draw the Movies view (inside the browse window).
+    pub fn movies_view(&mut self, ui: &mut egui::Ui) {
+        if self.session.is_none() {
             return;
         }
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("ztream_movies"),
-            catalog::viewport("Movies", "ztream-movies"),
-            |ui, _class| {
-                if ui.ctx().input(|i| i.viewport().close_requested()) {
-                    self.movies_win.open = false;
-                    return;
-                }
-                if self.movies_win.category.is_none()
-                    && let Some(cat) = self
-                        .session
-                        .as_ref()
-                        .and_then(|s| catalog::first_category(s, ContentKind::Movies))
-                {
-                    self.movies_select(cat);
-                }
-                catalog::category_panel(ui, "movies_categories", |ui| {
-                    let Some(s) = &self.session else { return };
-                    let w = &mut self.movies_win;
-                    let click = catalog::category_column(
-                        ui,
-                        s,
-                        ContentKind::Movies,
-                        &mut w.cat_search,
-                        w.category.as_ref(),
-                        "All movies",
-                    );
-                    if click.reload {
-                        let cat = w.category.clone().unwrap_or(CatKey::All);
-                        self.actions.push(Action::Reload(ContentKind::Movies, cat));
-                    }
-                    if let Some(cat) = click.selected {
-                        self.movies_select(cat);
-                    }
-                });
-                egui::CentralPanel::default().show(ui, |ui| self.movies_list(ui));
-            },
-        );
+        // The category was hidden (or locked) in the meantime: start over.
+        if let (Some(CatKey::Id(id)), Some(s)) = (&self.movies_win.category, &self.session)
+            && !s.cat_visible(ContentKind::Movies, id)
+        {
+            self.movies_win.category = None;
+        }
+        if self.movies_win.category.is_none()
+            && let Some(cat) = self
+                .session
+                .as_ref()
+                .and_then(|s| catalog::first_category(s, ContentKind::Movies))
+        {
+            self.movies_select(cat);
+        }
+        catalog::category_panel(ui, "movies_categories", |ui| {
+            let Some(s) = &self.session else { return };
+            let w = &mut self.movies_win;
+            let click = catalog::category_column(
+                ui,
+                s,
+                ContentKind::Movies,
+                &mut w.cat_search,
+                w.category.as_ref(),
+                "All movies",
+            );
+            if click.reload {
+                let cat = w.category.clone().unwrap_or(CatKey::All);
+                self.actions.push(Action::Reload(ContentKind::Movies, cat));
+            }
+            if click.lock {
+                self.toggle_lock();
+            }
+            if let Some(cat) = click.selected {
+                self.movies_select(cat);
+            }
+        });
+        egui::CentralPanel::default().show(ui, |ui| self.movies_list(ui));
     }
 
     fn movies_select(&mut self, cat: CatKey) {
@@ -141,9 +140,24 @@ impl ZtreamApp {
 
         let w = &mut self.movies_win;
         let query = w.search.trim().to_lowercase();
-        let key = (cat.clone(), query.clone(), list.len(), w.sort);
+        let key = (
+            cat.clone(),
+            query.clone(),
+            list.len(),
+            w.sort,
+            s.curation_key(),
+        );
         if w.filter_key.as_ref() != Some(&key) {
             let mut filtered = catalog::filter_by_name(list, |m| &m.name, &query);
+            // Without hidden entries, in the user's order (the sort below overrides it).
+            s.curate_items(
+                ContentKind::Movies,
+                &cat,
+                list,
+                |m| m.stream_id,
+                &mut filtered,
+                true,
+            );
             w.sort.apply(list, &mut filtered);
             w.filtered = filtered;
             w.filter_key = Some(key);

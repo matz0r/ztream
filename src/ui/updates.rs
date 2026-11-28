@@ -66,8 +66,7 @@ impl Updates {
             ui.label(egui::RichText::new("Updating…").weak());
             ui.spinner();
         } else if let Some(version) = self.settings.offered().cloned()
-            && ui
-                .add(egui::Button::new(format!("Update to {version}")).selected(true))
+            && crate::ui::manage::pill_button(ui, &format!("Update to {version}"), true)
                 .on_hover_text("Download it from GitHub and install it")
                 .clicked()
         {
@@ -93,8 +92,9 @@ impl ZtreamApp {
             );
         }
 
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         ui.label(egui::RichText::new("Install").strong());
+        ui.add_space(6.0);
         let location = match install::Location::user() {
             Ok(location) => location,
             Err(e) => {
@@ -112,15 +112,13 @@ impl ZtreamApp {
                 // Running another build, e.g. a newly downloaded one: offer to
                 // replace the installed copy with it.
                 if !location.is_running_installed()
-                    && ui
-                        .button("Update installation")
+                    && crate::ui::manage::pill_button(ui, "Update installation", true)
                         .on_hover_text(&tip)
                         .clicked()
                 {
                     self.install_running();
                 }
-                if ui
-                    .button("Uninstall")
+                if crate::ui::manage::pill_button(ui, "Uninstall", false)
                     .on_hover_text(format!(
                         "Removes ztream from the {APP_MENU} and from your user. \
                          Profiles and favorites are kept."
@@ -132,8 +130,7 @@ impl ZtreamApp {
                         .map(|()| "Uninstalled ztream".to_owned());
                     self.update_message(result);
                 }
-            } else if ui
-                .button("Install for this user")
+            } else if crate::ui::manage::pill_button(ui, "Install for this user", true)
                 .on_hover_text(&tip)
                 .clicked()
             {
@@ -161,13 +158,16 @@ impl ZtreamApp {
     /// (installed copy only).
     fn update_check_ui(&mut self, ui: &mut egui::Ui) {
         let u = &mut self.updates;
-        let changed = ui
-            .checkbox(&mut u.settings.check, "Check for updates once a day")
-            .on_hover_text(
-                "Looks for a new version on GitHub when ztream starts. \
+        let changed = crate::ui::manage::toggle_switch(
+            ui,
+            &mut u.settings.check,
+            "Check for updates once a day",
+        )
+        .on_hover_text(
+            "Looks for a new version on GitHub when ztream starts. \
                  Nothing is installed without your click.",
-            )
-            .changed();
+        )
+        .changed();
         if changed {
             u.settings.save();
             // Turning it on checks right away; off cancels a running check.
@@ -187,7 +187,9 @@ impl ZtreamApp {
         } else if let Some(version) = u.settings.offered().cloned() {
             ui.horizontal(|ui| {
                 ui.label(format!("Version {version} is available."));
-                if ui.button(format!("Update to {version}")).clicked() {
+                if crate::ui::manage::pill_button(ui, &format!("Update to {version}"), true)
+                    .clicked()
+                {
                     u.start_update(ui.ctx(), version);
                 }
             });
@@ -264,8 +266,8 @@ impl ZtreamApp {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let restart = ui.button("Restart now").clicked();
-                let later = ui.button("Later").clicked();
+                let restart = crate::ui::manage::pill_button(ui, "Restart now", true).clicked();
+                let later = crate::ui::manage::pill_button(ui, "Later", false).clicked();
                 (restart, later)
             })
             .inner

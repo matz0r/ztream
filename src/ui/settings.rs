@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::app::{Action, SettingsSection, ZtreamApp};
 use crate::config::{DEFAULT_USER_AGENT, DownloadSettings, PlaybackSettings, Profile};
+use crate::ui::manage::{card_frame, pill_btn, pill_button, pill_text_edit};
 
 /// Width of the settings (dialog and start screen).
 const SETTINGS_W: f32 = 780.0;
@@ -33,7 +34,7 @@ impl ZtreamApp {
                     ui.spinner();
                     ui.label(egui::RichText::new(format!("Connecting to {name}…")).weak());
                     ui.add_space(12.0);
-                    if ui.button("Cancel").clicked() {
+                    if pill_button(ui, "Cancel", false).clicked() {
                         self.connecting = None;
                         self.auto_connecting = false;
                     }
@@ -53,16 +54,13 @@ impl ZtreamApp {
                 });
                 let width = SETTINGS_W.min(ui.available_width());
                 ui.vertical_centered(|ui| {
-                    egui::Frame::group(ui.style())
-                        .inner_margin(12)
-                        .corner_radius(10)
-                        .show(ui, |ui| {
-                            ui.set_width(width - 26.0);
-                            ui.set_min_height(420.0);
-                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                                self.settings_body(ui)
-                            });
+                    card_frame().inner_margin(18).show(ui, |ui| {
+                        ui.set_width(width - 26.0);
+                        ui.set_min_height(420.0);
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            self.settings_body(ui)
                         });
+                    });
                 });
             });
         });
@@ -78,14 +76,14 @@ impl ZtreamApp {
             ui.set_width(SETTINGS_W.min(screen.width() - 48.0));
             ui.set_height(520.0_f32.min(screen.height() - 80.0));
             ui.horizontal(|ui| {
-                ui.heading("Settings");
+                ui.label(egui::RichText::new("Settings").size(22.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
+                    if pill_button(ui, "Close", false).clicked() {
                         self.show_settings = false;
                     }
                 });
             });
-            ui.separator();
+            ui.add_space(12.0);
             self.settings_body(ui);
         });
         if resp.should_close() && self.connecting.is_none() {
@@ -98,8 +96,8 @@ impl ZtreamApp {
     fn settings_body(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(150.0);
-                let row_h = 30.0;
+                ui.set_width(170.0);
+                let row_h = 38.0;
                 for section in SettingsSection::ALL {
                     let selected = self.settings_section == section;
                     if super::list_row(ui, selected, section.title(), row_h).clicked() {
@@ -107,21 +105,24 @@ impl ZtreamApp {
                     }
                 }
             });
-            ui.separator();
+            ui.add_space(12.0);
             ui.vertical(|ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("settings_content")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.heading(self.settings_section.title());
-                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(self.settings_section.title())
+                                .size(20.0)
+                                .strong(),
+                        );
+                        ui.add_space(10.0);
                         match self.settings_section {
                             SettingsSection::Profiles => {
                                 self.profiles_ui(ui);
                                 if let Some(s) = &self.session {
                                     let name = s.profile.name.clone();
                                     ui.add_space(12.0);
-                                    ui.separator();
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             egui::RichText::new(format!("Connected to {name}"))
@@ -130,7 +131,7 @@ impl ZtreamApp {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui.button("Disconnect").clicked() {
+                                                if pill_button(ui, "Disconnect", false).clicked() {
                                                     self.actions.push(Action::Logout);
                                                     self.show_settings = false;
                                                 }
@@ -159,11 +160,16 @@ impl ZtreamApp {
         let default_dir = crate::downloads::default_dir();
 
         ui.label(egui::RichText::new("Download folder").strong());
-        ui.add(
-            egui::TextEdit::singleline(&mut self.downloads_draft.dir)
-                .hint_text(default_dir.display().to_string())
-                .desired_width(f32::INFINITY),
+        ui.add_space(4.0);
+        pill_text_edit(
+            ui,
+            "dl_dir",
+            &mut self.downloads_draft.dir,
+            &default_dir.display().to_string(),
+            ui.available_width(),
+            false,
         );
+        ui.add_space(4.0);
         hint(
             ui,
             "Movies are saved directly in this folder, episodes in a sub-folder per series. \
@@ -178,21 +184,19 @@ impl ZtreamApp {
         ui.add_space(16.0);
 
         let changed = self.downloads_draft != self.config.downloads;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(changed, egui::Button::new("Save")).clicked() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+            if pill_btn(ui, "Save", true, changed).clicked() {
                 self.actions
                     .push(Action::ApplyDownloadSettings(self.downloads_draft.clone()));
             }
-            if ui
-                .add_enabled(changed, egui::Button::new("Revert"))
-                .clicked()
-            {
+            if pill_btn(ui, "Revert", false, changed).clicked() {
                 self.downloads_draft = self.config.downloads.clone();
             }
-            if ui.button("Use default").clicked() {
+            if pill_button(ui, "Use default", false).clicked() {
                 self.downloads_draft = DownloadSettings::default();
             }
-            if ui.button("Open folder").clicked() {
+            if pill_button(ui, "Open folder", false).clicked() {
                 let dir = self.config.downloads.dir();
                 if let Err(e) =
                     std::fs::create_dir_all(&dir).and_then(|_| crate::downloads::open_folder(&dir))
@@ -219,11 +223,19 @@ impl ZtreamApp {
         };
 
         ui.label(egui::RichText::new("Buffer size").strong());
-        ui.add(
-            egui::Slider::new(&mut self.playback_draft.buffer_mib, 16..=2048)
-                .logarithmic(true)
-                .suffix(" MiB"),
-        );
+        ui.add_space(4.0);
+        ui.scope(|ui| {
+            let width = (ui.available_width() - 120.0).clamp(200.0, 420.0);
+            let s = ui.spacing_mut();
+            s.slider_width = width;
+            s.slider_rail_height = 6.0;
+            s.interact_size.y = 30.0;
+            ui.add(
+                egui::Slider::new(&mut self.playback_draft.buffer_mib, 16..=2048)
+                    .logarithmic(true)
+                    .suffix(" MiB"),
+            );
+        });
         hint(
             ui,
             "How much of the stream the player keeps ahead. Bigger buffers ride out network \
@@ -232,25 +244,36 @@ impl ZtreamApp {
         ui.add_space(14.0);
 
         ui.label(egui::RichText::new("User agent").strong());
+        ui.add_space(4.0);
+        // Presets by index; `usize::MAX` = a custom value.
         let current = USER_AGENT_PRESETS
             .iter()
-            .find(|(_, ua)| *ua == self.playback_draft.user_agent.trim())
-            .map_or("Custom", |(name, _)| *name);
-        egui::ComboBox::from_id_salt("ua_preset")
-            .selected_text(current)
-            .width(220.0)
-            .show_ui(ui, |ui| {
-                for (name, ua) in USER_AGENT_PRESETS {
-                    if ui.selectable_label(current == name, name).clicked() {
-                        self.playback_draft.user_agent = ua.to_string();
-                    }
-                }
-            });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.playback_draft.user_agent)
-                .hint_text(DEFAULT_USER_AGENT)
-                .desired_width(f32::INFINITY),
+            .position(|(_, ua)| *ua == self.playback_draft.user_agent.trim())
+            .unwrap_or(usize::MAX);
+        let mut options: Vec<(usize, String)> = USER_AGENT_PRESETS
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| (i, name.to_string()))
+            .collect();
+        if current == usize::MAX {
+            options.push((usize::MAX, "Custom".to_string()));
+        }
+        let mut picked = current;
+        if super::catalog::pill_select(ui, "ua_preset", "Preset", 300.0, &options, &mut picked)
+            && let Some((_, ua)) = USER_AGENT_PRESETS.get(picked)
+        {
+            self.playback_draft.user_agent = ua.to_string();
+        }
+        ui.add_space(8.0);
+        pill_text_edit(
+            ui,
+            "user_agent",
+            &mut self.playback_draft.user_agent,
+            DEFAULT_USER_AGENT,
+            ui.available_width(),
+            false,
         );
+        ui.add_space(4.0);
         hint(
             ui,
             "Sent to the server for the channel lists, logos and streams. Some providers only \
@@ -259,18 +282,16 @@ impl ZtreamApp {
         ui.add_space(16.0);
 
         let changed = self.playback_draft != self.config.playback;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(changed, egui::Button::new("Save")).clicked() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+            if pill_btn(ui, "Save", true, changed).clicked() {
                 self.actions
                     .push(Action::ApplyPlaybackSettings(self.playback_draft.clone()));
             }
-            if ui
-                .add_enabled(changed, egui::Button::new("Revert"))
-                .clicked()
-            {
+            if pill_btn(ui, "Revert", false, changed).clicked() {
                 self.playback_draft = self.config.playback.clone();
             }
-            if ui.button("Restore defaults").clicked() {
+            if pill_button(ui, "Restore defaults", false).clicked() {
                 self.playback_draft = PlaybackSettings::default();
             }
         });
@@ -309,12 +330,16 @@ impl ZtreamApp {
         }
         let busy = self.connecting.is_some();
         let mut delete = None;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new("Saved profiles").strong());
-            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Saved profiles").size(15.0).strong());
+            ui.add_space(8.0);
             for (i, p) in self.config.profiles.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(6.0);
+                }
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
                     let active = self.session.as_ref().is_some_and(|s| s.profile == *p);
                     ui.label(egui::RichText::new(&p.name).strong());
                     ui.label(egui::RichText::new(&p.server).weak());
@@ -326,17 +351,14 @@ impl ZtreamApp {
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Delete").clicked() {
+                        if pill_button(ui, "Delete", false).clicked() {
                             delete = Some(i);
                         }
-                        if ui.small_button("Edit").clicked() {
+                        if pill_button(ui, "Edit", false).clicked() {
                             self.form = p.clone();
                             self.form_editing = Some(i);
                         }
-                        if ui
-                            .add_enabled(!busy && !active, egui::Button::new("Connect"))
-                            .clicked()
-                        {
+                        if pill_btn(ui, "Connect", true, !busy && !active).clicked() {
                             self.actions.push(Action::Connect(p.clone()));
                         }
                     });
@@ -354,68 +376,72 @@ impl ZtreamApp {
 
     fn profile_form_ui(&mut self, ui: &mut egui::Ui) {
         let busy = self.connecting.is_some();
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             let title = if self.form_editing.is_some() {
                 "Edit profile"
             } else {
                 "Add profile"
             };
-            ui.label(egui::RichText::new(title).strong());
-            ui.add_space(4.0);
+            ui.label(egui::RichText::new(title).size(15.0).strong());
+            ui.add_space(8.0);
             egui::Grid::new("profile_form")
                 .num_columns(2)
-                .spacing([12.0, 8.0])
+                .spacing([16.0, 10.0])
                 .show(ui, |ui| {
                     let w = ui.available_width().max(260.0);
-                    ui.label("Name");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.form.name)
-                            .hint_text("My provider")
-                            .desired_width(w),
+                    let label = |ui: &mut egui::Ui, text: &str| {
+                        ui.label(egui::RichText::new(text).size(14.0));
+                    };
+                    label(ui, "Name");
+                    pill_text_edit(ui, "pf_name", &mut self.form.name, "My provider", w, false);
+                    ui.end_row();
+                    label(ui, "Server URL");
+                    pill_text_edit(
+                        ui,
+                        "pf_server",
+                        &mut self.form.server,
+                        "http://example.com:8080",
+                        w,
+                        false,
                     );
                     ui.end_row();
-                    ui.label("Server URL");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.form.server)
-                            .hint_text("http://example.com:8080")
-                            .desired_width(w),
+                    label(ui, "Username");
+                    pill_text_edit(ui, "pf_user", &mut self.form.username, "", w, false);
+                    ui.end_row();
+                    label(ui, "Password");
+                    pill_text_edit(ui, "pf_pass", &mut self.form.password, "", w, true);
+                    ui.end_row();
+                    label(ui, "Live format");
+                    let options = [
+                        (LiveFormat::Ts, "MPEG-TS (.ts)".to_string()),
+                        (LiveFormat::M3u8, "HLS (.m3u8)".to_string()),
+                    ];
+                    super::catalog::pill_select(
+                        ui,
+                        "pf_format",
+                        "Format",
+                        w.min(320.0),
+                        &options,
+                        &mut self.form.live_format,
                     );
-                    ui.end_row();
-                    ui.label("Username");
-                    ui.add(egui::TextEdit::singleline(&mut self.form.username).desired_width(w));
-                    ui.end_row();
-                    ui.label("Password");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.form.password)
-                            .password(true)
-                            .desired_width(w),
-                    );
-                    ui.end_row();
-                    ui.label("Live format");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut self.form.live_format, LiveFormat::Ts, "MPEG-TS (.ts)");
-                        ui.radio_value(&mut self.form.live_format, LiveFormat::M3u8, "HLS (.m3u8)");
-                    });
                     ui.end_row();
                 });
-            ui.add_space(8.0);
+            ui.add_space(12.0);
 
             let valid = !self.form.server.trim().is_empty()
                 && !self.form.username.trim().is_empty()
                 && !self.form.password.is_empty();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(valid && !busy, egui::Button::new("Save & Connect"))
-                    .clicked()
-                {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                if pill_btn(ui, "Save & Connect", true, valid && !busy).clicked() {
                     let p = self.store_form();
                     self.actions.push(Action::Connect(p));
                 }
-                if ui.add_enabled(valid, egui::Button::new("Save")).clicked() {
+                if pill_btn(ui, "Save", false, valid).clicked() {
                     self.store_form();
                 }
-                if ui.button("Clear").clicked() {
+                if pill_button(ui, "Clear", false).clicked() {
                     self.form = Profile::default();
                     self.form_editing = None;
                 }

@@ -2,6 +2,7 @@ mod browser;
 mod catalog;
 mod downloads;
 pub mod live_window;
+pub mod manage;
 pub mod movies_window;
 mod player_view;
 pub mod series_window;
@@ -48,6 +49,7 @@ fn row_button(
     egui::Button::selectable(selected, atoms)
         .truncate()
         .right_text("")
+        .corner_radius(10.0)
         .min_size(egui::vec2(width, height))
 }
 
@@ -166,69 +168,7 @@ pub fn star_button(ui: &mut egui::Ui, is_fav: bool, size: f32) -> egui::Response
         .on_hover_text(tip)
 }
 
-/// The image slot of a row: shows `tex`, or a letter badge for `fallback` until/unless one exists.
-pub struct RowLogo<'a> {
-    pub tex: Option<&'a egui::TextureHandle>,
-    pub fallback: &'a str,
-    pub size: egui::Vec2,
-}
-
 /// Channel logo slot for a row of the given height (logos are usually wider than tall).
 pub fn logo_size(height: f32) -> egui::Vec2 {
     egui::vec2(height * 1.5, height * 0.8)
-}
-
-/// A list row: favorite star, logo/poster, left-aligned text, optional right text.
-/// Returns the row response and whether the star was clicked.
-pub fn fav_row(
-    ui: &mut egui::Ui,
-    selected: bool,
-    text: &str,
-    height: f32,
-    is_fav: bool,
-    logo: RowLogo<'_>,
-    right: &str,
-) -> (egui::Response, bool) {
-    let star_id = egui::IdSalt::new("row_star");
-    let logo_id = egui::IdSalt::new("row_logo");
-    let star_atom = egui::Atom::custom(star_id, egui::vec2(star_slot(height), height * 0.6));
-    let atoms = (star_atom, egui::Atom::custom(logo_id, logo.size), text).into_atoms();
-    let out = egui::Button::selectable(selected, atoms)
-        .truncate()
-        .right_text(
-            egui::RichText::new(right)
-                .small()
-                .color(ui.visuals().weak_text_color()),
-        )
-        .min_size(egui::vec2(ui.available_width(), height))
-        .atom_ui(ui);
-    let row = out.response.clone();
-
-    if let Some(r) = out.rect(logo_id) {
-        match logo.tex {
-            Some(tex) => crate::logos::paint_fitted(ui.painter(), r, tex),
-            None => crate::logos::paint_badge(ui.painter(), r, logo.fallback),
-        }
-    }
-
-    let center = out
-        .rect(star_id)
-        .map_or_else(|| star_center(ui, row.rect, height), |r| r.center());
-    let star_rect = egui::Rect::from_center_size(center, egui::vec2(star_slot(height), height));
-    // Registered after the row, so it sits on top and takes clicks on the star.
-    let star = ui.interact(star_rect, row.id.with("fav"), egui::Sense::click());
-
-    // Outline only on hover to keep long lists calm; favorites always show.
-    if is_fav || row.hovered() || star.hovered() {
-        let color = if is_fav {
-            FAV_COLOR
-        } else if star.hovered() {
-            egui::Color32::from_gray(230)
-        } else {
-            egui::Color32::from_gray(120)
-        };
-        paint_star(ui.painter(), center, height.min(24.0) * 0.32, is_fav, color);
-    }
-    let star = star.on_hover_cursor(egui::CursorIcon::PointingHand);
-    (row, star.clicked())
 }

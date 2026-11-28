@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::config::{Config, Profile};
+use crate::curation::{AccountCuration, CurationStore};
 use crate::favorites::{self, Favorites, FavoritesStore};
 use crate::player::{Player, PlayerEvent};
 use crate::xtream::*;
@@ -92,6 +93,12 @@ pub struct Session {
     /// `username@server`, the key for this account's favorites.
     pub fav_account: String,
     pub favorites: Favorites,
+    /// The user's order and filters for this account (see `curation.rs`).
+    pub curation: AccountCuration,
+    /// Bumped on every curation change, so cached lists get rebuilt.
+    pub curation_rev: u64,
+    /// Protected entries are shown (the PIN was entered this session).
+    pub unlocked: bool,
 }
 
 impl Session {
@@ -103,6 +110,51 @@ impl Session {
     }
     pub fn is_fav_series(&self, id: i64) -> bool {
         favorites::contains(&self.favorites.series, id)
+    }
+
+    /// Cache key part for lists that depend on the curation and the lock state.
+    pub fn curation_key(&self) -> (u64, bool) {
+        (self.curation_rev, self.unlocked)
+    }
+
+    /// Whether a category is shown in the browse window.
+    pub fn cat_visible(&self, kind: ContentKind, id: &str) -> bool {
+        self.curation
+            .kind(kind)
+            .cat_bucket(id)
+            .visible(self.unlocked)
+    }
+
+    /// The categories to show, in the user's order, without hidden (and locked) ones.
+    pub fn visible_categories(&self, kind: ContentKind) -> Option<Vec<&Category>> {
+        let cats = self.categories.get(&kind)?.ready()?;
+        let rules = self.curation.kind(kind);
+        let mut idx: Vec<usize> = (0..cats.len())
+            .filter(|&i| self.cat_visible(kind, &cats[i].category_id))
+            .collect();
+        crate::curation::apply_order(&rules.cat_order, &mut idx, |i| cats[i].category_id.clone());
+        Some(idx.into_iter().map(|i| &cats[i]).collect())
+    }
+
+    /// Drop hidden (and locked) entries from `indices` (into `list`) and, if
+    /// `custom_order` and `cat` is a real category, apply the user's order.
+    pub fn curate_items<T>(
+        &self,
+        kind: ContentKind,
+        cat: &CatKey,
+        list: &[T],
+        id: impl Fn(&T) -> i64,
+        indices: &mut Vec<usize>,
+        custom_order: bool,
+    ) {
+        let rules = self.curation.kind(kind);
+        indices.retain(|&i| rules.item_bucket(id(&list[i])).visible(self.unlocked));
+        if custom_order
+            && let CatKey::Id(c) = cat
+            && let Some(order) = rules.item_order.get(c)
+        {
+            crate::curation::apply_order(order, indices, |i| id(&list[i]));
+        }
     }
 
     /// Mirror the favorites into the item maps so the lists, search and zapping just work.
@@ -182,7 +234,6 @@ pub enum Action {
     ToggleFavSeries(Series),
     /// Toggle whatever is playing (for episodes: the series).
     ToggleFavCurrent,
-    ToggleFavSidebar,
     /// Move a favorite channel from one position to another (insert index, before removal).
     MoveFavLive {
         from: usize,
@@ -198,13 +249,16 @@ pub enum Action {
     DownloadMovie(VodStream),
     /// Episodes of the open series.
     DownloadEpisodes(Vec<Episode>),
-    /// Open/close the Live TV, Movies or Series window.
+    /// Show Live TV, Movies or Series in the browse window (or close it).
     ToggleWindow(ContentKind),
+    /// Show the sort & filter manager in the browse window (or close it).
+    ToggleManager,
 }
 
 pub struct ZtreamApp {
     pub config: Config,
     pub favorites: FavoritesStore,
+    pub curation: CurationStore,
     pub logos: crate::logos::Logos,
     pub downloads: crate::downloads::Downloads,
     /// The downloads window is open.
@@ -227,10 +281,6 @@ pub struct ZtreamApp {
     pub fullscreen: bool,
     /// The settings dialog is open (while connected).
     pub show_settings: bool,
-    /// The favorite-channels sidebar is shown.
-    pub fav_sidebar: bool,
-    /// Drag-and-drop reordering is enabled in the favorites sidebar.
-    pub fav_edit: bool,
     /// Section shown in the settings (dialog and start screen).
     pub settings_section: SettingsSection,
     /// Unsaved edits of the playback settings.
@@ -243,10 +293,14 @@ pub struct ZtreamApp {
     pub loaded_at: Option<Instant>,
     /// The live channel watched before the current one ("back").
     pub previous_live: Option<(i64, CatKey)>,
-    /// The content windows (separate OS windows).
+    /// The content views, shown one at a time in the shared browse window.
     pub live_win: crate::ui::live_window::LiveWindow,
     pub movies_win: crate::ui::movies_window::MoviesWindow,
     pub series_win: crate::ui::series_window::SeriesWindow,
+    /// The sort & filter manager (also shown in the browse window).
+    pub manage_win: crate::ui::manage::ManageWindow,
+    /// The PIN prompt for protected entries is open in the browse window.
+    pub unlock_prompt: Option<crate::ui::manage::PinPrompt>,
     /// Connecting automatically at startup (shows a splash instead of the profile manager).
     pub auto_connecting: bool,
     pub last_activity: Instant,
@@ -296,6 +350,7 @@ impl ZtreamApp {
         Ok(Self {
             config,
             favorites: FavoritesStore::load(),
+            curation: CurationStore::load(),
             logos,
             downloads,
             show_downloads: false,
@@ -312,8 +367,6 @@ impl ZtreamApp {
             status: None,
             fullscreen: false,
             show_settings: false,
-            fav_sidebar: false,
-            fav_edit: false,
             settings_section: SettingsSection::Profiles,
             playback_draft,
             current_url: None,
@@ -323,6 +376,8 @@ impl ZtreamApp {
             live_win: Default::default(),
             movies_win: Default::default(),
             series_win: Default::default(),
+            manage_win: Default::default(),
+            unlock_prompt: None,
             auto_connecting,
             last_activity: Instant::now(),
             seek_drag: None,
@@ -521,6 +576,7 @@ impl ZtreamApp {
                     crate::xtream::client::normalize_server(&profile.server)
                 );
                 let favorites = self.favorites.get(&fav_account);
+                let curation = self.curation.get(&fav_account);
                 let mut session = Session {
                     profile,
                     client,
@@ -534,6 +590,9 @@ impl ZtreamApp {
                     epg: None,
                     fav_account,
                     favorites,
+                    curation,
+                    curation_rev: 0,
+                    unlocked: false,
                 };
                 session.sync_favorite_lists();
                 // Switching accounts: stop whatever the old one was playing.
@@ -554,6 +613,7 @@ impl ZtreamApp {
                     (ContentKind::Movies, self.movies_win.open),
                     (ContentKind::Series, self.series_win.open),
                 ];
+                self.unlock_prompt = None;
                 self.live_win = Default::default();
                 self.movies_win = Default::default();
                 self.series_win = Default::default();
@@ -653,10 +713,6 @@ impl ZtreamApp {
                 }
             }
             Action::PlayLiveIn(stream_id, cat) => self.play_live_in(stream_id, cat),
-            Action::ToggleFavSidebar => {
-                self.fav_sidebar = !self.fav_sidebar;
-                self.fav_edit = false;
-            }
             Action::MoveFavLive { from, to } => {
                 let Some(s) = &mut self.session else { return };
                 if favorites::move_item(&mut s.favorites.live, from, to) {
@@ -791,6 +847,7 @@ impl ZtreamApp {
                 self.reconnect = None;
             }
             Action::ToggleWindow(kind) => self.toggle_window(kind),
+            Action::ToggleManager => self.toggle_manager(),
             Action::PreviousChannel => {
                 if let Some((id, cat)) = self.previous_live.take() {
                     self.play_live_in(id, cat);
@@ -913,30 +970,111 @@ impl ZtreamApp {
         let Some(list) = s.live.get(category).and_then(|l| l.ready()) else {
             return;
         };
-        if list.is_empty() {
+        // Zap through what the list shows: the user's order, without hidden channels.
+        let mut idx: Vec<usize> = (0..list.len()).collect();
+        s.curate_items(
+            ContentKind::Live,
+            category,
+            list,
+            |c| c.stream_id,
+            &mut idx,
+            true,
+        );
+        if idx.is_empty() {
             return;
         }
-        let pos = list
+        let pos = idx
             .iter()
-            .position(|x| x.stream_id == *stream_id)
+            .position(|&i| list[i].stream_id == *stream_id)
             .unwrap_or(0) as i64;
-        let next = (pos + delta as i64).rem_euclid(list.len() as i64) as usize;
-        let next_id = list[next].stream_id;
+        let next = (pos + delta as i64).rem_euclid(idx.len() as i64) as usize;
+        let next_id = list[idx[next]].stream_id;
         // Keep zapping within the original list, even if the user browsed elsewhere.
         let category = category.clone();
         self.play_live_in(next_id, category);
     }
 
-    /// Open or close the Live TV, Movies or Series window.
+    /// Switch the browse window to Live TV, Movies or Series, opening it if needed.
+    /// Clicking the view that is already shown closes the window.
     pub fn toggle_window(&mut self, kind: ContentKind) {
-        let open = match kind {
-            ContentKind::Live => &mut self.live_win.open,
-            ContentKind::Movies => &mut self.movies_win.open,
-            ContentKind::Series => &mut self.series_win.open,
-        };
-        *open = !*open;
-        if *open {
+        let was_open = self.view_open() == Some(kind);
+        self.close_views();
+        if !was_open {
+            match kind {
+                ContentKind::Live => self.live_win.open = true,
+                ContentKind::Movies => self.movies_win.open = true,
+                ContentKind::Series => self.series_win.open = true,
+            }
             self.request_categories(kind);
+        }
+    }
+
+    /// The content view currently shown in the browse window, if any.
+    pub fn view_open(&self) -> Option<ContentKind> {
+        if self.live_win.open {
+            Some(ContentKind::Live)
+        } else if self.movies_win.open {
+            Some(ContentKind::Movies)
+        } else if self.series_win.open {
+            Some(ContentKind::Series)
+        } else {
+            None
+        }
+    }
+
+    /// Close the browse window (each view keeps its category, search and sort).
+    pub fn close_views(&mut self) {
+        self.live_win.open = false;
+        self.movies_win.open = false;
+        self.series_win.open = false;
+        self.manage_win.open = false;
+    }
+
+    /// Show the sort & filter manager in the browse window (or close it if shown).
+    pub fn toggle_manager(&mut self) {
+        let was_open = self.manage_win.open;
+        // Start on the kind that was being browsed.
+        let kind = self.view_open();
+        self.close_views();
+        if !was_open {
+            if let Some(kind) = kind {
+                self.manage_win.kind = kind;
+            }
+            self.manage_win.open = true;
+            self.request_categories(self.manage_win.kind);
+        }
+    }
+
+    /// Lock protected entries again, or ask for the PIN to show them.
+    pub fn toggle_lock(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        if s.unlocked {
+            s.unlocked = false;
+        } else if s.curation.pin_hash.is_none() {
+            s.unlocked = true;
+        } else {
+            self.unlock_prompt = Some(Default::default());
+        }
+    }
+
+    /// Check a PIN; unlocks protected entries for this session if it is right.
+    pub fn try_unlock(&mut self, pin: &str) -> bool {
+        let Some(s) = &mut self.session else {
+            return false;
+        };
+        let ok = s.curation.check_pin(&s.fav_account, pin);
+        if ok {
+            s.unlocked = true;
+        }
+        ok
+    }
+
+    /// Store the current account's curation and refresh the lists that use it.
+    pub fn save_curation(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        s.curation_rev += 1;
+        if let Err(e) = self.curation.set(&s.fav_account, &s.curation) {
+            self.set_status(format!("Could not save order and filters: {e:#}"), true);
         }
     }
 
@@ -1150,9 +1288,6 @@ impl ZtreamApp {
         if pressed(Key::M) {
             self.actions.push(Action::ToggleMute);
         }
-        if pressed(Key::Tab) && !self.fullscreen {
-            self.actions.push(Action::ToggleFavSidebar);
-        }
         if !live {
             if pressed(Key::ArrowLeft) {
                 self.actions.push(Action::SeekRelative(-10.0));
@@ -1220,9 +1355,7 @@ impl eframe::App for ZtreamApp {
             self.main_ui(ui);
             self.settings_modal(&ctx);
             self.downloads_window(&ctx);
-            self.live_window(&ctx);
-            self.movies_window(&ctx);
-            self.series_window(&ctx);
+            self.browse_window(&ctx);
         } else {
             self.start_screen(ui);
         }

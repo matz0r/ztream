@@ -3,6 +3,7 @@
 
 mod app;
 mod config;
+mod curation;
 mod downloads;
 mod favorites;
 mod install;
