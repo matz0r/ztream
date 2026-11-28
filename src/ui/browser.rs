@@ -161,6 +161,11 @@ impl ZtreamApp {
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
                 // Icon toggles; highlighted while their thing is shown.
+                let active = self.downloads.active_count();
+                let dl_tip = match active {
+                    0 => "Downloads".to_string(),
+                    n => format!("Downloads ({n} active)"),
+                };
                 let toggles = [
                     Segment::new(TabIcon::Lists, None, self.show_panels).tooltip(
                         if self.show_panels {
@@ -169,6 +174,7 @@ impl ZtreamApp {
                             "Show lists (Tab)"
                         },
                     ),
+                    Segment::new(TabIcon::Download, None, self.show_downloads).tooltip(&dl_tip),
                     Segment::new(TabIcon::Settings, None, self.show_settings).tooltip("Settings"),
                 ];
                 let w = segment_group_width(&rui, &toggles);
@@ -181,12 +187,34 @@ impl ZtreamApp {
                         .max_rect(slot)
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
+                // Badge with the number of active downloads.
+                if active > 0 {
+                    let seg = egui::Rect::from_min_size(
+                        egui::pos2(
+                            slot.left() + GROUP_PAD + ICON_SEG_W,
+                            slot.center().y - TAB_H / 2.0,
+                        ),
+                        egui::vec2(ICON_SEG_W, TAB_H),
+                    );
+                    let c = seg.right_top() + egui::vec2(-8.0, 7.0);
+                    gui.painter()
+                        .circle_filled(c, 7.0, gui.visuals().selection.bg_fill);
+                    gui.painter().text(
+                        c,
+                        egui::Align2::CENTER_CENTER,
+                        active.min(9).to_string(),
+                        egui::FontId::proportional(10.0),
+                        egui::Color32::WHITE,
+                    );
+                }
                 match segment_group(&mut gui, "toggles", &toggles) {
                     Some(0) => self.show_panels = !self.show_panels,
-                    Some(1) => {
+                    Some(1) => self.show_downloads = !self.show_downloads,
+                    Some(2) => {
                         self.show_settings = true;
                         self.login_error = None;
                         self.playback_draft = self.config.playback.clone();
+                        self.downloads_draft = self.config.downloads.clone();
                     }
                     _ => {}
                 }
@@ -211,6 +239,7 @@ enum TabIcon {
     Lists,
     Settings,
     Star,
+    Download,
 }
 
 /// One button of a segmented control: icon, optional label, selected state.
@@ -380,6 +409,16 @@ fn paint_icon(p: &egui::Painter, r: egui::Rect, icon: TabIcon, color: egui::Colo
             }
         }
         TabIcon::Star => paint_star(p, c, 8.5 * s, true, color),
+        TabIcon::Download => {
+            // Arrow down into a tray.
+            p.line_segment([pt(0.0, -8.0), pt(0.0, 3.0)], stroke);
+            p.line_segment([pt(-4.5, -1.5), pt(0.0, 3.0)], stroke);
+            p.line_segment([pt(4.5, -1.5), pt(0.0, 3.0)], stroke);
+            p.line(
+                vec![pt(-8.0, 2.5), pt(-8.0, 7.5), pt(8.0, 7.5), pt(8.0, 2.5)],
+                stroke,
+            );
+        }
         TabIcon::Settings => {
             // Gear: eight teeth around a ring.
             for i in 0..8 {
@@ -597,10 +636,8 @@ fn items_panel(
         ui.add_space(8.0);
         ui.label(egui::RichText::new("No favorites yet").strong());
         ui.label(
-            egui::RichText::new(
-                "Hover an entry and click its star, right-click it, or press S while watching.",
-            )
-            .weak(),
+            egui::RichText::new("Hover an entry and click its star, or press S while watching.")
+                .weak(),
         );
         return;
     }
@@ -768,27 +805,41 @@ fn series_detail(
         .season
         .or_else(|| info.episodes.keys().next().copied())
         .unwrap_or(0);
-    egui::ComboBox::from_id_salt("season")
-        .selected_text(format!("Season {season}"))
-        .show_ui(ui, |ui| {
-            for (&n, eps) in &info.episodes {
-                if ui
-                    .selectable_label(n == season, format!("Season {n}  ({} episodes)", eps.len()))
-                    .clicked()
-                {
-                    actions.push(Action::SelectSeason(n));
-                }
-            }
-        });
-    ui.separator();
-
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-    let row_h = ui.spacing().interact_size.y;
     let eps = info
         .episodes
         .get(&season)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("season")
+            .selected_text(format!("Season {season}"))
+            .show_ui(ui, |ui| {
+                for (&n, eps) in &info.episodes {
+                    if ui
+                        .selectable_label(
+                            n == season,
+                            format!("Season {n}  ({} episodes)", eps.len()),
+                        )
+                        .clicked()
+                    {
+                        actions.push(Action::SelectSeason(n));
+                    }
+                }
+            });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(!eps.is_empty(), egui::Button::new("Download season"))
+                .on_hover_text("Download all episodes of this season")
+                .clicked()
+            {
+                actions.push(Action::DownloadEpisodes(eps.to_vec()));
+            }
+        });
+    });
+    ui.separator();
+
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    let row_h = ui.spacing().interact_size.y;
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, row_h, eps.len(), |ui, range| {
         for ep in &eps[range] {
             let sel = matches!(playing, Some(NowPlaying { what: Playing::Episode { episode_id, .. }, .. }) if *episode_id == ep.id);
@@ -798,6 +849,16 @@ fn series_detail(
                 Some(plot) => r.on_hover_text(plot),
                 None => r,
             };
+            r.context_menu(|ui| {
+                if ui.button("Play").clicked() {
+                    actions.push(Action::PlayEpisode(ep.clone()));
+                    ui.close();
+                }
+                if ui.button("Download").clicked() {
+                    actions.push(Action::DownloadEpisodes(vec![ep.clone()]));
+                    ui.close();
+                }
+            });
             if r.clicked() {
                 actions.push(Action::PlayEpisode(ep.clone()));
             }

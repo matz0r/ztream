@@ -1,4 +1,5 @@
 mod browser;
+mod downloads;
 pub mod movies_x; // Movies X (experimental)
 mod player_view;
 mod settings;
@@ -131,6 +132,16 @@ pub fn paint_star(
     }
 }
 
+/// Download icon: an arrow pointing down onto a line, fitted into a square of `size`.
+pub fn paint_download_icon(p: &egui::Painter, center: egui::Pos2, size: f32, color: egui::Color32) {
+    let s = size / 18.0; // design grid is 18×18
+    let pt = |x: f32, y: f32| center + egui::vec2(x * s, y * s);
+    let stroke = egui::Stroke::new(1.8 * s, color);
+    p.line_segment([pt(0.0, -8.0), pt(0.0, 3.5)], stroke);
+    p.line(vec![pt(-5.0, -1.5), pt(0.0, 3.5), pt(5.0, -1.5)], stroke);
+    p.line_segment([pt(-7.0, 8.0), pt(7.0, 8.0)], stroke);
+}
+
 /// A clickable star toggle.
 pub fn star_button(ui: &mut egui::Ui, is_fav: bool, size: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
@@ -221,17 +232,5 @@ pub fn fav_row(
         paint_star(ui.painter(), center, height.min(24.0) * 0.32, is_fav, color);
     }
     let star = star.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let mut ctx_toggle = false;
-    row.context_menu(|ui| {
-        let label = if is_fav {
-            "Remove from favorites"
-        } else {
-            "Add to favorites"
-        };
-        if ui.button(label).clicked() {
-            ctx_toggle = true;
-            ui.close();
-        }
-    });
-    (row, star.clicked() || ctx_toggle)
+    (row, star.clicked())
 }

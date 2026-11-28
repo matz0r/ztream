@@ -28,6 +28,33 @@ pub struct Config {
     pub info_expanded: bool,
     #[serde(default)]
     pub playback: PlaybackSettings,
+    #[serde(default)]
+    pub downloads: DownloadSettings,
+}
+
+/// Settings → Downloads.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DownloadSettings {
+    /// Target folder; empty = the OS download folder.
+    pub dir: String,
+}
+
+impl DownloadSettings {
+    /// The folder to download into (`~` is expanded).
+    pub fn dir(&self) -> PathBuf {
+        let dir = self.dir.trim();
+        if dir.is_empty() {
+            return crate::downloads::default_dir();
+        }
+        if let Some(rest) = dir.strip_prefix("~")
+            && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\'))
+            && let Some(home) = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf())
+        {
+            return home.join(rest.trim_start_matches(['/', '\\']));
+        }
+        PathBuf::from(dir)
+    }
 }
 
 pub const DEFAULT_USER_AGENT: &str = "ztream/0.1";
@@ -75,6 +102,7 @@ impl Default for Config {
             volume: default_volume(),
             info_expanded: false,
             playback: PlaybackSettings::default(),
+            downloads: DownloadSettings::default(),
         }
     }
 }

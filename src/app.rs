@@ -142,15 +142,21 @@ impl Session {
 pub enum SettingsSection {
     Profiles,
     Playback,
+    Downloads,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 2] = [SettingsSection::Profiles, SettingsSection::Playback];
+    pub const ALL: [SettingsSection; 3] = [
+        SettingsSection::Profiles,
+        SettingsSection::Playback,
+        SettingsSection::Downloads,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             SettingsSection::Profiles => "Profiles",
             SettingsSection::Playback => "Playback",
+            SettingsSection::Downloads => "Downloads",
         }
     }
 }
@@ -203,6 +209,10 @@ pub enum Action {
     PreviousChannel,
     SelectTrack(crate::player::TrackKind, Option<i64>),
     ApplyPlaybackSettings(crate::config::PlaybackSettings),
+    ApplyDownloadSettings(crate::config::DownloadSettings),
+    DownloadMovie(VodStream),
+    /// Episodes of the open series.
+    DownloadEpisodes(Vec<Episode>),
     /// Movies X: open/close the experimental movie browser window.
     ToggleMoviesX,
 }
@@ -211,6 +221,11 @@ pub struct ZtreamApp {
     pub config: Config,
     pub favorites: FavoritesStore,
     pub logos: crate::logos::Logos,
+    pub downloads: crate::downloads::Downloads,
+    /// The downloads window is open.
+    pub show_downloads: bool,
+    /// Unsaved edit of the download folder.
+    pub downloads_draft: crate::config::DownloadSettings,
     pub backend: Backend,
     pub player: Option<Player>,
     pub player_init_error: Option<String>,
@@ -283,11 +298,20 @@ impl ZtreamApp {
             config.playback.user_agent(),
         );
         let playback_draft = config.playback.clone();
+        let downloads = crate::downloads::Downloads::new(
+            cc.egui_ctx.clone(),
+            backend.handle(),
+            config.playback.user_agent(),
+        );
+        let downloads_draft = config.downloads.clone();
 
         Ok(Self {
             config,
             favorites: FavoritesStore::load(),
             logos,
+            downloads,
+            show_downloads: false,
+            downloads_draft,
             backend,
             player,
             player_init_error,
@@ -843,6 +867,7 @@ impl ZtreamApp {
                     p.apply_settings(&self.config.playback);
                 }
                 self.logos.set_user_agent(&ua);
+                self.downloads.set_user_agent(&ua);
                 if let Some(s) = &mut self.session {
                     let p = &s.profile;
                     if let Ok(c) = XtreamClient::new(&p.server, &p.username, &p.password, &ua) {
@@ -851,6 +876,82 @@ impl ZtreamApp {
                 }
                 self.set_status("Playback settings saved (apply to the next stream)", false);
             }
+            Action::ApplyDownloadSettings(settings) => {
+                self.config.downloads = settings;
+                self.save_config();
+                let dir = self.config.downloads.dir();
+                self.set_status(format!("Downloads go to {}", dir.display()), false);
+            }
+            Action::DownloadMovie(m) => {
+                let Some(s) = &self.session else { return };
+                let url = s
+                    .client
+                    .movie_url(m.stream_id, m.container_extension.as_deref());
+                let path = crate::downloads::movie_path(&m.name, m.container_extension.as_deref());
+                let info = crate::downloads::DownloadInfo {
+                    title: m.name,
+                    subtitle: "Movie".into(),
+                    image: m.stream_icon,
+                };
+                self.enqueue_download(info, url, path);
+            }
+            Action::DownloadEpisodes(eps) => {
+                let Some(s) = &self.session else { return };
+                let Some(open) = &s.open_series else { return };
+                let series = open.series.name.clone();
+                let image = open
+                    .series
+                    .cover
+                    .clone()
+                    .or_else(|| open.info.ready().and_then(|i| i.info.cover.clone()));
+                let jobs: Vec<_> = eps
+                    .iter()
+                    .map(|ep| {
+                        let season = ep.season.or(open.season).unwrap_or(0);
+                        let ext = ep.container_extension.as_deref();
+                        let path = crate::downloads::episode_path(
+                            &series,
+                            season,
+                            ep.episode_num,
+                            &ep.title,
+                            ext,
+                        );
+                        let num = ep
+                            .episode_num
+                            .map(|n| format!("E{n:02}"))
+                            .unwrap_or_default();
+                        let title = if ep.title.trim().is_empty() {
+                            format!("Episode {}", ep.episode_num.unwrap_or_default())
+                        } else {
+                            ep.title.clone()
+                        };
+                        let info = crate::downloads::DownloadInfo {
+                            title,
+                            subtitle: format!("{series} · S{season:02}{num}"),
+                            image: image.clone(),
+                        };
+                        (info, s.client.episode_url(&ep.id, ext), path)
+                    })
+                    .collect();
+                for (info, url, path) in jobs {
+                    self.enqueue_download(info, url, path);
+                }
+            }
+        }
+    }
+
+    /// Queue a download into the configured folder and report it in the status line.
+    fn enqueue_download(
+        &mut self,
+        info: crate::downloads::DownloadInfo,
+        url: String,
+        rel: std::path::PathBuf,
+    ) {
+        let dir = self.config.downloads.dir();
+        let title = info.title.clone();
+        match self.downloads.enqueue(info, url, &dir, &rel) {
+            Ok(_) => self.set_status(format!("Downloading {title}"), false),
+            Err(e) => self.set_status(e, true),
         }
     }
 
@@ -1173,6 +1274,7 @@ impl eframe::App for ZtreamApp {
             }
             self.main_ui(ui);
             self.settings_modal(&ctx);
+            self.downloads_window(&ctx);
             self.movies_x_window(&ctx); // Movies X
         } else {
             self.start_screen(ui);
@@ -1186,6 +1288,7 @@ impl eframe::App for ZtreamApp {
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.save_config();
+        self.downloads.shutdown();
         if let Some(p) = &mut self.player {
             p.shutdown(gl);
         }

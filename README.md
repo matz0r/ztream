@@ -6,6 +6,7 @@ A small desktop player for **Xtream Codes IPTV**, written in Rust:
 - Live TV with categories, search, short EPG (now/next) and channel zapping
 - Movies (VOD) with info, seeking
 - Series → seasons → episodes
+- Downloads of movies and episodes (download button on Movies X posters, right-click an episode, or "Download season"); saved to the system download folder by default, configurable under Settings → Downloads
 - Several saved provider profiles (`~/.config/ztream/config.toml`, mode 0600; passwords are stored in plain text)
 
 ## Requirements

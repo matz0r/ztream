@@ -323,7 +323,7 @@ impl ZtreamApp {
                                 .as_ref()
                                 .is_some_and(|s| s.is_fav_movie(m.stream_id));
                             let poster = self.logos.get(m.stream_icon.as_deref()).cloned();
-                            let (card, star) = movie_card(
+                            let (card, star, download) = movie_card(
                                 ui,
                                 m,
                                 egui::vec2(card_w, card_h),
@@ -331,7 +331,9 @@ impl ZtreamApp {
                                 is_fav,
                                 playing == Some(m.stream_id),
                             );
-                            if star {
+                            if download {
+                                self.actions.push(Action::DownloadMovie(m.clone()));
+                            } else if star {
                                 self.actions.push(Action::ToggleFavMovie(m.clone()));
                             } else if card.clicked() {
                                 self.actions.push(Action::PlayMovie(m.stream_id));
@@ -346,6 +348,7 @@ impl ZtreamApp {
 }
 
 /// A movie card: poster on top (2:3), up to two title lines and the rating below.
+/// Returns the card response and whether the favorite / download button was clicked.
 fn movie_card(
     ui: &mut egui::Ui,
     m: &VodStream,
@@ -353,7 +356,7 @@ fn movie_card(
     poster: Option<&egui::TextureHandle>,
     is_fav: bool,
     playing: bool,
-) -> (egui::Response, bool) {
+) -> (egui::Response, bool, bool) {
     let (rect, card) = ui.allocate_exact_size(size, egui::Sense::click());
     let visuals = ui.visuals().clone();
     let hovered = card.hovered();
@@ -453,6 +456,31 @@ fn movie_card(
         super::paint_star(ui.painter(), star_rect.center(), 9.0, is_fav, color);
     }
     let star = star.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    // Download button in the poster's bottom-left corner (rating pill sits bottom-right).
+    let dl_rect = egui::Rect::from_center_size(
+        poster_rect.left_bottom() + egui::vec2(20.0, -20.0),
+        egui::vec2(32.0, 32.0),
+    );
+    let dl = ui.interact(dl_rect, card.id.with("mx_dl"), egui::Sense::click());
+    if hovered || dl.hovered() {
+        let bg = if dl.hovered() {
+            visuals.selection.bg_fill
+        } else {
+            egui::Color32::from_black_alpha(150)
+        };
+        ui.painter().circle_filled(dl_rect.center(), 15.0, bg);
+        let color = if dl.hovered() {
+            egui::Color32::WHITE
+        } else {
+            egui::Color32::from_gray(190)
+        };
+        super::paint_download_icon(ui.painter(), dl_rect.center(), 16.0, color);
+    }
+    let dl = dl
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Download");
+
     let card = card.on_hover_cursor(egui::CursorIcon::PointingHand);
-    (card, star.clicked())
+    (card, star.clicked(), dl.clicked())
 }

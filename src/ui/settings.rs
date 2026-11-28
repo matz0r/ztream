@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::app::{Action, SettingsSection, ZtreamApp};
-use crate::config::{DEFAULT_USER_AGENT, PlaybackSettings, Profile};
+use crate::config::{DEFAULT_USER_AGENT, DownloadSettings, PlaybackSettings, Profile};
 
 /// Width of the settings (dialog and start screen).
 const SETTINGS_W: f32 = 780.0;
@@ -140,10 +140,72 @@ impl ZtreamApp {
                                 }
                             }
                             SettingsSection::Playback => self.playback_ui(ui),
+                            SettingsSection::Downloads => self.downloads_settings_ui(ui),
                         }
                     });
             });
         });
+    }
+
+    fn downloads_settings_ui(&mut self, ui: &mut egui::Ui) {
+        let hint = |ui: &mut egui::Ui, text: &str| {
+            ui.label(
+                egui::RichText::new(text)
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
+        };
+        let default_dir = crate::downloads::default_dir();
+
+        ui.label(egui::RichText::new("Download folder").strong());
+        ui.add(
+            egui::TextEdit::singleline(&mut self.downloads_draft.dir)
+                .hint_text(default_dir.display().to_string())
+                .desired_width(f32::INFINITY),
+        );
+        hint(
+            ui,
+            "Movies are saved directly in this folder, episodes in a sub-folder per series. \
+             Leave empty to use your system's download folder.",
+        );
+        let target = self.downloads_draft.dir();
+        ui.label(
+            egui::RichText::new(format!("Saving to: {}", target.display()))
+                .small()
+                .weak(),
+        );
+        ui.add_space(16.0);
+
+        let changed = self.downloads_draft != self.config.downloads;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(changed, egui::Button::new("Save")).clicked() {
+                self.actions
+                    .push(Action::ApplyDownloadSettings(self.downloads_draft.clone()));
+            }
+            if ui
+                .add_enabled(changed, egui::Button::new("Revert"))
+                .clicked()
+            {
+                self.downloads_draft = self.config.downloads.clone();
+            }
+            if ui.button("Use default").clicked() {
+                self.downloads_draft = DownloadSettings::default();
+            }
+            if ui.button("Open folder").clicked() {
+                let dir = self.config.downloads.dir();
+                if let Err(e) =
+                    std::fs::create_dir_all(&dir).and_then(|_| crate::downloads::open_folder(&dir))
+                {
+                    self.set_status(format!("Could not open {}: {e}", dir.display()), true);
+                }
+            }
+        });
+        ui.add_space(12.0);
+        hint(
+            ui,
+            "Downloads run one at a time. Each one uses a connection to your provider, so \
+             watching while downloading may fail if your account allows only one.",
+        );
     }
 
     fn playback_ui(&mut self, ui: &mut egui::Ui) {
