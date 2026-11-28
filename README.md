@@ -30,6 +30,24 @@ CI builds a ready-to-run bundle (exe + DLL) as the `ztream-windows-x86_64` artif
 Building needs the MSVC toolchain (`rustup default stable-msvc`); if the TLS library (aws-lc) fails to build, install CMake and NASM.
 Debug builds keep a console window for log output; release builds don't.
 
+## Install and updates
+
+Releases for Linux (`ztream-vX.Y.Z-x86_64-linux.tar.gz`) and Windows
+(`ztream-vX.Y.Z-x86_64-windows.zip`, with `libmpv-2.dll`) are on the
+[releases page](https://github.com/matz0r/ztream/releases). Unpack one, start ztream and use
+**Settings → Install & updates → Install for this user**: that copies ztream to
+`~/.local/bin` with a desktop entry (Windows: `%LOCALAPPDATA%\Programs\ztream`, together with
+`libmpv-2.dll`, and a Start menu shortcut). No root/admin rights are needed.
+
+The installed copy can update itself: turn on **Check for updates once a day** in the same
+section. ztream then looks for a newer release on GitHub at start (at most once a day) and shows
+an **Update to x.y.z** button in the top bar. Nothing is downloaded or installed without a click.
+The update downloads the release archive, checks the new binary's version, installs it (on
+Windows including the bundled libmpv) and offers to restart.
+
+The same from the command line: `ztream --install`, `ztream --uninstall`, `ztream --update`,
+`ztream --version`.
+
 ## Shortcuts
 
 | Key | Action |
@@ -55,3 +73,12 @@ python3 dev/mock_server.py 8899   # then add a profile with server 127.0.0.1:889
 ```
 
 Tests: `cargo test` (deserialization of messy provider JSON, URL building).
+
+### Releasing
+
+Bump `version` in `Cargo.toml`, commit, then `git tag vX.Y.Z && git push origin main vX.Y.Z`.
+`.github/workflows/release.yml` builds on the `v*` tag and publishes the Linux `.tar.gz` and the
+Windows `.zip` (exe + `libmpv-2.dll`). The in-app updater (`src/update.rs`) downloads exactly these
+archive names, so keep them in sync. It reads the latest version from the redirect of
+`github.com/matz0r/ztream/releases/latest` (no API), and only the installed copy offers updates.
+Network test against the latest release: `cargo test -- --ignored downloads_latest_release`.

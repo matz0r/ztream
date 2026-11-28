@@ -5,9 +5,11 @@ mod app;
 mod config;
 mod downloads;
 mod favorites;
+mod install;
 mod logos;
 mod player;
 mod ui;
+mod update;
 mod xtream;
 
 use eframe::egui;
@@ -67,7 +69,69 @@ fn report_fatal(msg: &str) {
     eprintln!("{msg}");
 }
 
+/// Lets `--version`, `--install` etc. print to the terminal they were run from.
+/// Without a console (started from Explorer) or with redirected output (run by
+/// the updater) nothing changes.
+#[cfg(windows)]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: plain Win32 calls without pointers.
+    unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        if handle.is_null() {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}
+
+/// Command-line modes: `--version`, `--update`, `--install`, `--uninstall`.
+/// Returns None to start the player.
+fn command_line() -> Option<std::process::ExitCode> {
+    let first = std::env::args().nth(1)?;
+    if !first.starts_with("--") {
+        return None;
+    }
+    attach_console();
+    let result = match first.as_str() {
+        // Asked by the updater, to check a download before installing it.
+        "--version" => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        // Same as the Update button, from the command line.
+        "--update" => update::update_now().map(|updated| match updated {
+            Some(version) => println!("Updated ztream to {version}"),
+            None => println!("ztream {} is up to date", env!("CARGO_PKG_VERSION")),
+        }),
+        // Same as Settings → Install & updates, without the UI. The updater runs
+        // the downloaded program with `--install`.
+        "--install" => install::install_running()
+            .map(|location| println!("Installed ztream to {}", location.binary.display())),
+        "--uninstall" => install::Location::user()
+            .and_then(|location| location.uninstall())
+            .map(|()| println!("Uninstalled ztream")),
+        _ => Err(format!(
+            "unknown option {first}\nusage: ztream [--version | --update | --install | --uninstall]"
+        )),
+    };
+    Some(match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    })
+}
+
 fn main() -> std::process::ExitCode {
+    if let Some(code) = command_line() {
+        return code;
+    }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

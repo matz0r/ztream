@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ztream
+GenericName=IPTV Player
+Comment=Xtream Codes IPTV player
+Exec=ztream
+Icon=ztream
+Terminal=false
+Categories=AudioVideo;Video;Player;TV;
+StartupWMClass=ztream

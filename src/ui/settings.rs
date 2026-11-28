@@ -141,6 +141,7 @@ impl ZtreamApp {
                             }
                             SettingsSection::Playback => self.playback_ui(ui),
                             SettingsSection::Downloads => self.downloads_settings_ui(ui),
+                            SettingsSection::Updates => self.updates_settings_ui(ui),
                         }
                     });
             });

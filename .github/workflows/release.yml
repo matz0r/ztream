@@ -1,0 +1,105 @@
+# Builds ztream for Linux and Windows when a version tag (e.g. v0.2.0) is pushed and
+# publishes both as a GitHub release. ztream installs itself from Settings →
+# Install & updates, and the installed copy updates itself from these releases.
+# The archive names must match `asset_url` in src/update.rs.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # to create the release
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    # The binary needs at least the glibc of the runner it was built on (2.39 here).
+    # libmpv comes from the system (libmpv2 package) and is loaded at runtime.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      # The updater checks the downloaded binary's --version against the tag.
+      - name: Check version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: |
+          name="ztream-${GITHUB_REF_NAME}-x86_64-linux"
+          mkdir -p "$name"
+          cp target/release/ztream README.md "$name/"
+          tar -czf "$name.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: ztream-*.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      # Bundle a prebuilt libmpv (shinchiro/mpv-winbuild-cmake, the build linked
+      # from mpv.io) next to the exe, as in ci.yml. The updater requires it in
+      # the archive and installs it next to ztream.exe.
+      - name: Fetch libmpv
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo shinchiro/mpv-winbuild-cmake \
+            --pattern 'mpv-dev-x86_64-2*.7z' --output mpv-dev.7z
+          7z e mpv-dev.7z libmpv-2.dll -r -y -olibmpv
+          test -f libmpv/libmpv-2.dll
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "ztream-$env:GITHUB_REF_NAME-x86_64-windows"
+          New-Item -ItemType Directory -Path $name | Out-Null
+          Copy-Item target/release/ztream.exe, libmpv/libmpv-2.dll, README.md -Destination $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ztream-*.zip
+
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" ztream-*.tar.gz ztream-*.zip
+          --repo "$GITHUB_REPOSITORY"
+          --title "ztream $GITHUB_REF_NAME" --generate-notes
