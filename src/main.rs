@@ -1,3 +1,6 @@
+// Release builds on Windows are GUI apps: no console window pops up next to the player.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod config;
 mod downloads;
@@ -42,7 +45,39 @@ fn window_icon() -> Option<egui::IconData> {
     })
 }
 
-fn main() -> eframe::Result {
+/// Release builds on Windows have no console, so a startup failure (e.g. no
+/// usable OpenGL driver) would otherwise vanish silently. Show it in a dialog.
+#[cfg(windows)]
+fn report_fatal(msg: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, caption) = (wide(msg), wide("ztream"));
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn report_fatal(msg: &str) {
+    eprintln!("{msg}");
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            report_fatal(&format!("ztream could not start:\n\n{e}"));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ztream")
         .with_app_id("ztream")
