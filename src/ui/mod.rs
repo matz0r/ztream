@@ -3,6 +3,7 @@ mod downloads;
 pub mod movies_x; // Movies X (experimental)
 mod player_view;
 mod settings;
+pub mod updates;
 
 use chrono::TimeZone as _;
 use eframe::egui;

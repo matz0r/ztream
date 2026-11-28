@@ -219,6 +219,7 @@ impl ZtreamApp {
                     _ => {}
                 }
                 rui.add_space(8.0);
+                self.updates.top_bar_button(&mut rui);
                 if let Some((msg, error, _)) = &self.status {
                     let color = if *error {
                         rui.visuals().error_fg_color

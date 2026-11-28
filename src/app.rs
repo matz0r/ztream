@@ -143,13 +143,15 @@ pub enum SettingsSection {
     Profiles,
     Playback,
     Downloads,
+    Updates,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 3] = [
+    pub const ALL: [SettingsSection; 4] = [
         SettingsSection::Profiles,
         SettingsSection::Playback,
         SettingsSection::Downloads,
+        SettingsSection::Updates,
     ];
 
     pub fn title(self) -> &'static str {
@@ -157,6 +159,7 @@ impl SettingsSection {
             SettingsSection::Profiles => "Profiles",
             SettingsSection::Playback => "Playback",
             SettingsSection::Downloads => "Downloads",
+            SettingsSection::Updates => "Install & updates",
         }
     }
 }
@@ -266,6 +269,8 @@ pub struct ZtreamApp {
     pub last_activity: Instant,
     pub seek_drag: Option<f64>,
     pub actions: Vec<Action>,
+    /// Self-update from GitHub releases (see `ui/updates.rs`).
+    pub updates: crate::ui::updates::Updates,
 }
 
 impl ZtreamApp {
@@ -338,6 +343,7 @@ impl ZtreamApp {
             last_activity: Instant::now(),
             seek_drag: None,
             actions,
+            updates: crate::ui::updates::Updates::new(&cc.egui_ctx),
         })
     }
 
@@ -1261,6 +1267,7 @@ impl eframe::App for ZtreamApp {
         self.handle_player_events();
         self.maybe_reconnect(&ctx);
         self.maybe_refresh_epg();
+        self.poll_update();
 
         if let Some((_, error, at)) = &self.status
             && at.elapsed() > Duration::from_secs(if *error { 12 } else { 6 })
@@ -1279,6 +1286,7 @@ impl eframe::App for ZtreamApp {
         } else {
             self.start_screen(ui);
         }
+        self.restart_modal(&ctx);
 
         self.apply_actions(&ctx);
 
