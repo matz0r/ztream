@@ -6,7 +6,7 @@ A small desktop player for **Xtream Codes IPTV**, written in Rust:
 - Live TV with categories, search, short EPG (now/next) and channel zapping
 - Movies (VOD) with info, seeking
 - Series → seasons → episodes
-- Several saved provider profiles (`~/.config/ztream/config.toml`, mode 0600; passwords are stored in plain text)
+- Several saved provider profiles (`~/.config/ztream/config.toml`, mode 0600; on Windows `%APPDATA%\ztream\config\config.toml`; passwords are stored in plain text)
 
 ## Requirements
 
@@ -18,6 +18,16 @@ A small desktop player for **Xtream Codes IPTV**, written in Rust:
 ```sh
 cargo run --release
 ```
+
+### Windows
+
+ztream builds and runs on Windows 10/11 (x86_64). It needs `libmpv-2.dll` next to
+`ztream.exe` (or on `PATH`): take it from the `mpv-dev-x86_64-*.7z` archive of
+[shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases).
+CI builds a ready-to-run bundle (exe + DLL) as the `ztream-windows-x86_64` artifact.
+
+Building needs the MSVC toolchain (`rustup default stable-msvc`); if the TLS library (aws-lc) fails to build, install CMake and NASM.
+Debug builds keep a console window for log output; release builds don't.
 
 ## Shortcuts
 
