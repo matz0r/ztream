@@ -351,7 +351,7 @@ fn unpack(archive: &[u8], dir: &Path) -> Result<(), String> {
     let mut found = Vec::new();
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| broken(&e))?;
-        let name = entry.name().map_err(|e| broken(&e))?.to_owned();
+        let name = entry.name().map_err(|e| broken(&e))?.into_owned();
         if let Some(file) = wanted(&name).filter(|f| entry.is_file() && !found.contains(f)) {
             let mut out = create(&dir.join(file))?;
             std::io::copy(&mut entry, &mut out).map_err(|e| broken(&e))?;

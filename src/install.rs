@@ -15,7 +15,7 @@ use std::process::Command;
 #[cfg(unix)]
 pub use unix::Location;
 #[cfg(windows)]
-pub use windows::Location;
+pub use windows::{BUNDLED, Location};
 
 /// What `ztream --install` / Settings → Install do: installs the running program.
 pub fn install_running() -> Result<Location, String> {
@@ -363,6 +363,7 @@ fn create_parent(path: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| error("create", dir, e))
 }
 
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     create_parent(path)?;
     fs::write(path, bytes).map_err(|e| error("write", path, e))
