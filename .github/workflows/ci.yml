@@ -33,3 +33,46 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      # Bundle a prebuilt libmpv (shinchiro/mpv-winbuild-cmake, the build linked
+      # from mpv.io) next to the exe so the zip runs out of the box.
+      - name: Fetch libmpv
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo shinchiro/mpv-winbuild-cmake \
+            --pattern 'mpv-dev-x86_64-2*.7z' --output mpv-dev.7z
+          7z e mpv-dev.7z libmpv-2.dll -r -y -odist
+          test -f dist/libmpv-2.dll
+
+      - name: Package
+        shell: bash
+        run: |
+          cp target/release/ztream.exe README.md dist/
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ztream-windows-x86_64
+          path: dist/

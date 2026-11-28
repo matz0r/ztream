@@ -31,7 +31,7 @@ impl ZtreamApp {
                     } else if self.reconnect.is_some() {
                         "Reconnecting…"
                     } else {
-                        "Pick something to watch"
+                        "Open Live TV, Movies or Series at the top to pick something"
                     };
                     let logo_w = (rect.width() * 0.3).clamp(120.0, 360.0);
                     let logo_rect = Rect::from_center_size(
@@ -306,7 +306,7 @@ impl ZtreamApp {
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| match &np {
                                 Some(np) => self.summary_line(ui, np),
                                 None => {
-                                    ui.label(egui::RichText::new("Pick something to watch").weak());
+                                    ui.label(egui::RichText::new("Nothing playing").weak());
                                 }
                             });
                         });

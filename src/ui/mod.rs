@@ -1,7 +1,12 @@
 mod browser;
-pub mod movies_x; // Movies X (experimental)
+mod catalog;
+mod downloads;
+pub mod live_window;
+pub mod movies_window;
 mod player_view;
+pub mod series_window;
 mod settings;
+pub mod updates;
 
 use chrono::TimeZone as _;
 use eframe::egui;
@@ -131,6 +136,16 @@ pub fn paint_star(
     }
 }
 
+/// Download icon: an arrow pointing down onto a line, fitted into a square of `size`.
+pub fn paint_download_icon(p: &egui::Painter, center: egui::Pos2, size: f32, color: egui::Color32) {
+    let s = size / 18.0; // design grid is 18×18
+    let pt = |x: f32, y: f32| center + egui::vec2(x * s, y * s);
+    let stroke = egui::Stroke::new(1.8 * s, color);
+    p.line_segment([pt(0.0, -8.0), pt(0.0, 3.5)], stroke);
+    p.line(vec![pt(-5.0, -1.5), pt(0.0, 3.5), pt(5.0, -1.5)], stroke);
+    p.line_segment([pt(-7.0, 8.0), pt(7.0, 8.0)], stroke);
+}
+
 /// A clickable star toggle.
 pub fn star_button(ui: &mut egui::Ui, is_fav: bool, size: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
@@ -161,12 +176,6 @@ pub struct RowLogo<'a> {
 /// Channel logo slot for a row of the given height (logos are usually wider than tall).
 pub fn logo_size(height: f32) -> egui::Vec2 {
     egui::vec2(height * 1.5, height * 0.8)
-}
-
-/// Movie poster slot (2:3 portrait) for a row of the given height.
-pub fn poster_size(height: f32) -> egui::Vec2 {
-    let h = height - 6.0;
-    egui::vec2(h * 2.0 / 3.0, h)
 }
 
 /// A list row: favorite star, logo/poster, left-aligned text, optional right text.
@@ -221,17 +230,5 @@ pub fn fav_row(
         paint_star(ui.painter(), center, height.min(24.0) * 0.32, is_fav, color);
     }
     let star = star.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let mut ctx_toggle = false;
-    row.context_menu(|ui| {
-        let label = if is_fav {
-            "Remove from favorites"
-        } else {
-            "Add to favorites"
-        };
-        if ui.button(label).clicked() {
-            ctx_toggle = true;
-            ui.close();
-        }
-    });
-    (row, star.clicked() || ctx_toggle)
+    (row, star.clicked())
 }
