@@ -92,6 +92,18 @@ pub struct mpv_opengl_fbo {
 
 pub type WakeupFn = unsafe extern "C" fn(d: *mut c_void);
 
+/// Library names to try, in order. On Windows the DLL is looked up next to
+/// `ztream.exe` first, then on `PATH`.
+#[cfg(windows)]
+const LIB_NAMES: &[&str] = &["libmpv-2.dll", "mpv-2.dll", "libmpv.dll", "mpv-1.dll"];
+#[cfg(not(windows))]
+const LIB_NAMES: &[&str] = &["libmpv.so.2", "libmpv.so", "libmpv.so.1"];
+
+#[cfg(windows)]
+const INSTALL_HINT: &str = "put libmpv-2.dll next to ztream.exe";
+#[cfg(not(windows))]
+const INSTALL_HINT: &str = "install the `libmpv2` / `mpv` package";
+
 macro_rules! mpv_api {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         pub struct Api {
@@ -101,10 +113,10 @@ macro_rules! mpv_api {
 
         impl Api {
             fn load() -> Result<Self> {
-                let lib = ["libmpv.so.2", "libmpv.so", "libmpv.so.1"]
+                let lib = LIB_NAMES
                     .iter()
                     .find_map(|name| unsafe { libloading::Library::new(*name).ok() })
-                    .context("could not load libmpv (install the `libmpv2` / `mpv` package)")?;
+                    .with_context(|| format!("could not load libmpv ({INSTALL_HINT})"))?;
                 unsafe {
                     $(
                         let $name = *lib
