@@ -22,6 +22,15 @@ A small desktop player for **Xtream Codes IPTV**, written in Rust:
 cargo run --release
 ```
 
+### Linux
+
+GitHub Actions builds `ztream-linux-x86_64.tar.gz` as a CI artifact on Ubuntu
+24.04. Extract the archive and run `./ztream` from the extracted directory.
+See [Install and updates](#install-and-updates) for versioned releases.
+
+If OpenGL initialization fails, ztream automatically retries once with Mesa
+software rendering.
+
 ### Windows
 
 ztream builds and runs on Windows 10/11 (x86_64). It needs `libmpv-2.dll` next to

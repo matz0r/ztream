@@ -129,6 +129,30 @@ fn command_line() -> Option<std::process::ExitCode> {
     })
 }
 
+#[cfg(target_os = "linux")]
+fn retry_with_software_opengl(error: &eframe::Error) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    if !matches!(
+        error,
+        eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..)
+    ) || (std::env::var("__GLX_VENDOR_LIBRARY_NAME").as_deref() == Ok("mesa")
+        && std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1"))
+    {
+        return Ok(());
+    }
+
+    // The OpenGL loader and winit have already initialized in this process.
+    // Start fresh so Mesa sees the overrides before either initializes again.
+    let executable = std::env::current_exe()?;
+    eprintln!("OpenGL initialization failed ({error}). Retrying with Mesa software rendering.");
+    Err(std::process::Command::new(executable)
+        .args(std::env::args_os().skip(1))
+        .env("__GLX_VENDOR_LIBRARY_NAME", "mesa")
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .exec())
+}
+
 fn main() -> std::process::ExitCode {
     if let Some(code) = command_line() {
         return code;
@@ -136,6 +160,10 @@ fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
+            #[cfg(target_os = "linux")]
+            if let Err(retry_error) = retry_with_software_opengl(&e) {
+                eprintln!("Could not restart with Mesa software rendering: {retry_error}");
+            }
             report_fatal(&format!("ztream could not start:\n\n{e}"));
             std::process::ExitCode::FAILURE
         }

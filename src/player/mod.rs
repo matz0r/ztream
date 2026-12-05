@@ -81,6 +81,7 @@ struct VideoTarget {
     fbo: Option<glow::Framebuffer>,
     texture: Option<glow::Texture>,
     size: (i32, i32),
+    software_pixels: Option<Vec<u32>>,
 }
 
 // SAFETY: the render context and GL objects are only used on the GL thread
@@ -89,7 +90,7 @@ unsafe impl Send for VideoTarget {}
 
 unsafe extern "C" fn wakeup(d: *mut c_void) {
     let ctx = unsafe { &*(d as *const egui::Context) };
-    ctx.request_repaint();
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
 
 unsafe extern "C" fn get_proc_address(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
@@ -113,6 +114,9 @@ impl Player {
         let Some(proc_fn) = cc.get_proc_address.clone() else {
             bail!("eframe must run with the glow (OpenGL) renderer");
         };
+        // Keep video out of libmpv's OpenGL renderer when Mesa is running on the CPU.
+        let software = cfg!(target_os = "linux")
+            && std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1");
 
         let handle = unsafe { (api.mpv_create)() };
         if handle.is_null() {
@@ -127,6 +131,7 @@ impl Player {
                 fbo: None,
                 texture: None,
                 size: (0, 0),
+                software_pixels: software.then(Vec::new),
             })),
             ctx_ptr: Box::into_raw(Box::new(cc.egui_ctx.clone())),
             proc_ptr: Box::into_raw(Box::new(proc_fn)),
@@ -142,7 +147,7 @@ impl Player {
         let buffer_str = format!("{}MiB", settings.buffer_mib.max(1));
         let options: &[(&str, &str)] = &[
             ("vo", "libmpv"),
-            ("hwdec", "auto-safe"),
+            ("hwdec", if software { "no" } else { "auto-safe" }),
             ("idle", "yes"),
             ("keep-open", "no"),
             ("osc", "no"),
@@ -183,7 +188,7 @@ impl Player {
             get_proc_address: Some(get_proc_address),
             get_proc_address_ctx: player.proc_ptr as *mut c_void,
         };
-        let mut params = [
+        let mut opengl_params = [
             mpv_render_param {
                 type_: MPV_RENDER_PARAM_API_TYPE,
                 data: MPV_RENDER_API_TYPE_OPENGL.as_ptr() as *mut c_void,
@@ -197,6 +202,21 @@ impl Player {
                 data: std::ptr::null_mut(),
             },
         ];
+        let mut software_params = [
+            mpv_render_param {
+                type_: MPV_RENDER_PARAM_API_TYPE,
+                data: MPV_RENDER_API_TYPE_SW.as_ptr() as *mut c_void,
+            },
+            mpv_render_param {
+                type_: MPV_RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        let params = if software {
+            &mut software_params[..]
+        } else {
+            &mut opengl_params[..]
+        };
         let mut render_ctx: *mut mpv_render_context = std::ptr::null_mut();
         let r = unsafe {
             (api.mpv_render_context_create)(&mut render_ctx, handle, params.as_mut_ptr())
@@ -565,7 +585,11 @@ impl VideoTarget {
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                glow::RGBA8 as i32,
+                if self.software_pixels.is_some() {
+                    glow::RGB8 as i32
+                } else {
+                    glow::RGBA8 as i32
+                },
                 w,
                 h,
                 0,
@@ -625,33 +649,41 @@ impl VideoTarget {
             let flags = (api.mpv_render_context_update)(self.render_ctx);
             const MPV_RENDER_UPDATE_FRAME: u64 = 1;
             if resized || flags & MPV_RENDER_UPDATE_FRAME != 0 {
-                let mut fbo_param = mpv_opengl_fbo {
-                    fbo: fbo.0.get() as c_int,
-                    w,
-                    h,
-                    internal_format: 0,
-                };
-                let mut flip: c_int = 1;
-                let mut block: c_int = 0;
-                let mut params = [
-                    mpv_render_param {
-                        type_: MPV_RENDER_PARAM_OPENGL_FBO,
-                        data: &mut fbo_param as *mut _ as *mut c_void,
-                    },
-                    mpv_render_param {
-                        type_: MPV_RENDER_PARAM_FLIP_Y,
-                        data: &mut flip as *mut _ as *mut c_void,
-                    },
-                    mpv_render_param {
-                        type_: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                        data: &mut block as *mut _ as *mut c_void,
-                    },
-                    mpv_render_param {
-                        type_: MPV_RENDER_PARAM_INVALID,
-                        data: std::ptr::null_mut(),
-                    },
-                ];
-                (api.mpv_render_context_render)(self.render_ctx, params.as_mut_ptr());
+                if let Some(pixels) = &mut self.software_pixels {
+                    Self::render_software(api, self.render_ctx, gl, self.texture, [w, h], pixels);
+                } else {
+                    // egui clips in window coordinates, while mpv draws into a local FBO.
+                    // The render API expects scissor and blending to be disabled on entry.
+                    gl.disable(glow::SCISSOR_TEST);
+                    gl.disable(glow::BLEND);
+                    let mut fbo_param = mpv_opengl_fbo {
+                        fbo: fbo.0.get() as c_int,
+                        w,
+                        h,
+                        internal_format: 0,
+                    };
+                    let mut flip: c_int = 1;
+                    let mut block: c_int = 0;
+                    let mut params = [
+                        mpv_render_param {
+                            type_: MPV_RENDER_PARAM_OPENGL_FBO,
+                            data: &mut fbo_param as *mut _ as *mut c_void,
+                        },
+                        mpv_render_param {
+                            type_: MPV_RENDER_PARAM_FLIP_Y,
+                            data: &mut flip as *mut _ as *mut c_void,
+                        },
+                        mpv_render_param {
+                            type_: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                            data: &mut block as *mut _ as *mut c_void,
+                        },
+                        mpv_render_param {
+                            type_: MPV_RENDER_PARAM_INVALID,
+                            data: std::ptr::null_mut(),
+                        },
+                    ];
+                    (api.mpv_render_context_render)(self.render_ctx, params.as_mut_ptr());
+                }
             }
 
             // Copy our FBO into egui's framebuffer, clipped to the clip rect.
@@ -665,11 +697,17 @@ impl VideoTarget {
                 clip.width_px,
                 clip.height_px,
             );
+            // mpv's software rows start at the top, while OpenGL uploads start at the bottom.
+            let (source_bottom, source_top) = if self.software_pixels.is_some() {
+                (h, 0)
+            } else {
+                (0, h)
+            };
             gl.blit_framebuffer(
                 0,
-                0,
+                source_bottom,
                 w,
-                h,
+                source_top,
                 vp.left_px,
                 vp.from_bottom_px,
                 vp.left_px + w,
@@ -678,6 +716,75 @@ impl VideoTarget {
                 glow::NEAREST,
             );
             gl.bind_framebuffer(glow::FRAMEBUFFER, target);
+        }
+    }
+
+    unsafe fn render_software(
+        api: &Api,
+        render_ctx: *mut mpv_render_context,
+        gl: &glow::Context,
+        texture: Option<glow::Texture>,
+        mut size: [c_int; 2],
+        buffer: &mut Vec<u32>,
+    ) {
+        // Align the buffer start and every row for libmpv's SIMD conversions.
+        const ALIGNMENT: usize = 64;
+        const PIXEL_BYTES: usize = size_of::<u32>();
+        let [w, h] = size;
+        let row_pixels = (w as usize).next_multiple_of(ALIGNMENT / PIXEL_BYTES);
+        let frame_pixels = row_pixels * h as usize;
+        buffer.resize(frame_pixels + ALIGNMENT / PIXEL_BYTES - 1, 0);
+        let offset = buffer.as_ptr().align_offset(ALIGNMENT);
+        let pixels = &mut buffer[offset..offset + frame_pixels];
+        let mut stride = row_pixels * PIXEL_BYTES;
+        let mut block: c_int = 0;
+        let mut params = [
+            mpv_render_param {
+                type_: MPV_RENDER_PARAM_SW_SIZE,
+                data: size.as_mut_ptr().cast(),
+            },
+            mpv_render_param {
+                type_: MPV_RENDER_PARAM_SW_FORMAT,
+                data: c"rgb0".as_ptr().cast_mut().cast(),
+            },
+            mpv_render_param {
+                type_: MPV_RENDER_PARAM_SW_STRIDE,
+                data: std::ptr::from_mut(&mut stride).cast(),
+            },
+            mpv_render_param {
+                type_: MPV_RENDER_PARAM_SW_POINTER,
+                data: pixels.as_mut_ptr().cast(),
+            },
+            mpv_render_param {
+                type_: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: std::ptr::from_mut(&mut block).cast(),
+            },
+            mpv_render_param {
+                type_: MPV_RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
+        ];
+
+        unsafe {
+            if (api.mpv_render_context_render)(render_ctx, params.as_mut_ptr()) < 0 {
+                return;
+            }
+            let bytes = std::slice::from_raw_parts(pixels.as_ptr().cast(), size_of_val(pixels));
+            gl.bind_texture(glow::TEXTURE_2D, texture);
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, row_pixels as i32);
+            gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                w,
+                h,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(bytes)),
+            );
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+            gl.bind_texture(glow::TEXTURE_2D, None);
         }
     }
 }

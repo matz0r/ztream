@@ -15,7 +15,7 @@ env:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +33,17 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+      - name: Build Linux release
+        run: cargo build --release --locked
+
+      - name: Package Linux release
+        run: tar -czf target/ztream-linux-x86_64.tar.gz -C "$PWD/target/release" ztream -C "$PWD" README.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ztream-linux-x86_64
+          path: target/ztream-linux-x86_64.tar.gz
 
   windows:
     runs-on: windows-latest
