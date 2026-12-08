@@ -109,6 +109,8 @@ impl ZtreamApp {
                 true,
             );
             w.sort.apply(list, |c| &c.name, &mut filtered);
+            // Unlocked protected entries on top, whatever the sort.
+            s.unlocked_first(ContentKind::Live, list, |c| c.stream_id, &mut filtered);
             w.filtered = filtered;
             w.filter_key = Some(key);
         }
@@ -162,10 +164,14 @@ impl ZtreamApp {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.is_fav_live(ch.stream_id));
+            let unlocked = self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.item_unlocked(ContentKind::Live, ch.stream_id));
             let logo = self.logos.get(ch.stream_icon.as_deref()).cloned();
             let click = catalog::channel_card(
                 ui,
-                &ch.name,
+                &catalog::unlocked_name(&ch.name, unlocked),
                 ch.num,
                 grid.card,
                 logo.as_ref(),

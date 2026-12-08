@@ -124,6 +124,8 @@ impl ZtreamApp {
                 true,
             );
             w.sort.apply(list, |x| &x.name, &mut filtered);
+            // Unlocked protected entries on top, whatever the sort.
+            s.unlocked_first(ContentKind::Series, list, |x| x.series_id, &mut filtered);
             w.filtered = filtered;
             w.filter_key = Some(key);
         }
@@ -189,10 +191,14 @@ impl ZtreamApp {
                 })
                 .and_then(|s| s.progress.latest_episode(sr.series_id))
                 .cloned();
+            let unlocked = self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.item_unlocked(ContentKind::Series, sr.series_id));
             let cover = self.logos.get(sr.cover.as_deref()).cloned();
             let click = catalog::poster_card(
                 ui,
-                &sr.name,
+                &catalog::unlocked_name(&sr.name, unlocked),
                 latest.as_ref().and_then(|e| e.label.clone()),
                 latest.as_ref(),
                 grid.card,
@@ -222,7 +228,11 @@ impl ZtreamApp {
                 actions.push(Action::CloseSeries);
             }
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(&open.series.name).size(22.0).strong());
+            let name = catalog::unlocked_name(
+                &open.series.name,
+                s.item_unlocked(ContentKind::Series, open.series.series_id),
+            );
+            ui.label(egui::RichText::new(name).size(22.0).strong());
             let is_fav = s.is_fav_series(open.series.series_id);
             if star_button(ui, is_fav, 28.0).clicked() {
                 actions.push(Action::ToggleFavSeries(open.series.clone()));

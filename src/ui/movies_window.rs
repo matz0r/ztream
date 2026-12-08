@@ -160,6 +160,8 @@ impl ZtreamApp {
                 true,
             );
             w.sort.apply(list, &mut filtered);
+            // Unlocked protected entries on top, whatever the sort.
+            s.unlocked_first(ContentKind::Movies, list, |m| m.stream_id, &mut filtered);
             w.filtered = filtered;
             w.filter_key = Some(key);
         }
@@ -222,10 +224,11 @@ impl ZtreamApp {
                 })
                 .and_then(|s| s.progress.movie(m.stream_id))
                 .cloned();
+            let unlocked = s.is_some_and(|s| s.item_unlocked(ContentKind::Movies, m.stream_id));
             let poster = self.logos.get(m.stream_icon.as_deref()).cloned();
             let click = catalog::poster_card(
                 ui,
-                &m.name,
+                &catalog::unlocked_name(&m.name, unlocked),
                 catalog::rating_pill(m.rating),
                 progress.as_ref(),
                 grid.card,

@@ -143,7 +143,10 @@ pub fn category_column(
     rows.extend(
         cats.iter()
             .filter(|c| query.is_empty() || c.category_name.to_lowercase().contains(&query))
-            .map(|c| (CatKey::Id(c.category_id.clone()), c.category_name.clone())),
+            .map(|c| {
+                let name = unlocked_name(&c.category_name, s.cat_unlocked(kind, &c.category_id));
+                (CatKey::Id(c.category_id.clone()), name)
+            }),
     );
     if rows.is_empty() {
         ui.label(egui::RichText::new("No matching categories").weak());
@@ -209,7 +212,20 @@ pub fn category_title(
             .get(&kind)
             .and_then(|c| c.ready())
             .and_then(|c| c.iter().find(|c| &c.category_id == id))
-            .map_or_else(|| all.to_string(), |c| c.category_name.clone()),
+            .map_or_else(
+                || all.to_string(),
+                |c| unlocked_name(&c.category_name, s.cat_unlocked(kind, id)),
+            ),
+    }
+}
+
+/// The name as listed: with an open padlock in front if it is a protected entry
+/// that is shown because the PIN was entered.
+pub fn unlocked_name(name: &str, unlocked: bool) -> String {
+    if unlocked {
+        format!("🔓 {name}")
+    } else {
+        name.to_string()
     }
 }
 

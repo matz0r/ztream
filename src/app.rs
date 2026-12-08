@@ -136,7 +136,37 @@ impl Session {
             .filter(|&i| self.cat_visible(kind, &cats[i].category_id))
             .collect();
         crate::curation::apply_order(&rules.cat_order, &mut idx, |i| cats[i].category_id.clone());
+        // Unlocked protected categories go first (stable, so the order stays within each group).
+        if self.unlocked {
+            idx.sort_by_key(|&i| !self.cat_unlocked(kind, &cats[i].category_id));
+        }
         Some(idx.into_iter().map(|i| &cats[i]).collect())
+    }
+
+    /// A protected category that is shown because the PIN was entered.
+    pub fn cat_unlocked(&self, kind: ContentKind, id: &str) -> bool {
+        self.unlocked
+            && self.curation.kind(kind).cat_bucket(id) == crate::curation::Bucket::Protected
+    }
+
+    /// A protected entry that is shown because the PIN was entered.
+    pub fn item_unlocked(&self, kind: ContentKind, id: i64) -> bool {
+        self.unlocked
+            && self.curation.kind(kind).item_bucket(id) == crate::curation::Bucket::Protected
+    }
+
+    /// Move unlocked protected entries to the top of `indices` (into `list`),
+    /// keeping the order within both groups. Apply after any sorting.
+    pub fn unlocked_first<T>(
+        &self,
+        kind: ContentKind,
+        list: &[T],
+        id: impl Fn(&T) -> i64,
+        indices: &mut [usize],
+    ) {
+        if self.unlocked {
+            indices.sort_by_key(|&i| !self.item_unlocked(kind, id(&list[i])));
+        }
     }
 
     /// Drop hidden (and locked) entries from `indices` (into `list`) and, if
@@ -158,6 +188,7 @@ impl Session {
         {
             crate::curation::apply_order(order, indices, |i| id(&list[i]));
         }
+        self.unlocked_first(kind, list, id, indices);
     }
 
     /// Mirror the favorites into the item maps so the lists, search and zapping just work.
