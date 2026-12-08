@@ -5,6 +5,7 @@
 use eframe::egui;
 
 use crate::app::{CatKey, Loadable, Session, ZtreamApp};
+use crate::progress::Entry;
 use crate::xtream::ContentKind;
 
 impl ZtreamApp {
@@ -409,15 +410,15 @@ pub struct CardClick {
 pub fn poster_card(
     ui: &mut egui::Ui,
     name: &str,
-    rating: Option<f64>,
+    pill: Option<String>,
+    progress: Option<&Entry>,
     size: egui::Vec2,
     poster: Option<&egui::TextureHandle>,
     is_fav: bool,
     playing: bool,
     downloadable: bool,
 ) -> CardClick {
-    let pill = rating.filter(|r| *r > 0.0).map(|r| format!("★ {r:.1}"));
-    card(
+    let click = card(
         ui,
         name,
         pill,
@@ -427,7 +428,78 @@ pub fn poster_card(
         is_fav,
         playing,
         downloadable,
-    )
+    );
+    if let Some(e) = progress {
+        let poster_rect = egui::Rect::from_min_size(
+            click.card.rect.min,
+            egui::vec2(size.x, (size.y - CARD_TEXT_H).max(1.0)),
+        );
+        paint_progress(ui, poster_rect, e);
+    }
+    click
+}
+
+/// The rating as a poster pill.
+pub fn rating_pill(rating: Option<f64>) -> Option<String> {
+    rating.filter(|r| *r > 0.0).map(|r| format!("★ {r:.1}"))
+}
+
+/// Where a movie or episode was left off, on its poster: a bar along the bottom
+/// edge and, once finished, a "Watched" pill in the top-left corner.
+fn paint_progress(ui: &egui::Ui, poster: egui::Rect, e: &Entry) {
+    let p = ui.painter();
+    let accent = ui.visuals().selection.bg_fill;
+    let track = egui::Rect::from_min_max(
+        egui::pos2(poster.left() + 8.0, poster.bottom() - 7.0),
+        egui::pos2(poster.right() - 8.0, poster.bottom() - 3.0),
+    );
+    p.rect_filled(track, 2.0, egui::Color32::from_black_alpha(170));
+    let mut done = track;
+    done.set_width(track.width() * e.fraction());
+    p.rect_filled(done, 2.0, accent);
+    if e.finished() {
+        let text = p.layout_no_wrap(
+            "Watched".into(),
+            egui::FontId::proportional(12.0),
+            egui::Color32::WHITE,
+        );
+        let size = text.size() + egui::vec2(12.0, 6.0);
+        let pill = egui::Rect::from_min_size(poster.left_top() + egui::vec2(8.0, 8.0), size);
+        p.rect_filled(pill, size.y / 2.0, accent);
+        p.galley(
+            pill.center() - text.size() / 2.0,
+            text,
+            egui::Color32::WHITE,
+        );
+    }
+}
+
+/// Text for an episode row: time left, or "Watched".
+pub fn progress_text(e: &Entry) -> String {
+    if e.finished() {
+        "Watched".into()
+    } else {
+        let left = ((e.duration - e.pos) / 60.0).ceil().max(1.0);
+        format!("{left:.0} min left")
+    }
+}
+
+/// The progress bar along the bottom of a list row.
+pub fn paint_row_progress(ui: &egui::Ui, row: egui::Rect, e: &Entry, selected: bool) {
+    let p = ui.painter();
+    let track = egui::Rect::from_min_max(
+        egui::pos2(row.left() + 10.0, row.bottom() - 4.0),
+        egui::pos2(row.right() - 10.0, row.bottom() - 2.0),
+    );
+    let (bg, fg) = if selected {
+        (egui::Color32::from_black_alpha(90), egui::Color32::WHITE)
+    } else {
+        (egui::Color32::from_gray(50), ui.visuals().selection.bg_fill)
+    };
+    p.rect_filled(track, 1.0, bg);
+    let mut done = track;
+    done.set_width(track.width() * e.fraction());
+    p.rect_filled(done, 1.0, fg);
 }
 
 /// A channel card: the logo fitted into a dark tile, the name below, the channel

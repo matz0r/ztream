@@ -4,6 +4,7 @@ use eframe::egui;
 
 use super::catalog::{self, Grid};
 use crate::app::{Action, CatKey, Loadable, NowPlaying, Playing, ZtreamApp};
+use crate::progress::ProgressKey;
 use crate::xtream::{ContentKind, VodStream};
 
 /// State of the Movies view.
@@ -208,21 +209,51 @@ impl ZtreamApp {
         let grid = Grid::new(ui);
         grid.show(ui, movies.len(), |ui, i| {
             let m = &movies[i];
-            let is_fav = self
-                .session
-                .as_ref()
-                .is_some_and(|s| s.is_fav_movie(m.stream_id));
+            let s = self.session.as_ref();
+            let is_fav = s.is_some_and(|s| s.is_fav_movie(m.stream_id));
+            // Where it was left off (protected movies keep none).
+            let progress = s
+                .filter(|s| {
+                    !s.curation.is_protected(
+                        ContentKind::Movies,
+                        m.stream_id,
+                        m.category_id.as_deref(),
+                    )
+                })
+                .and_then(|s| s.progress.movie(m.stream_id))
+                .cloned();
             let poster = self.logos.get(m.stream_icon.as_deref()).cloned();
             let click = catalog::poster_card(
                 ui,
                 &m.name,
-                m.rating,
+                catalog::rating_pill(m.rating),
+                progress.as_ref(),
                 grid.card,
                 poster.as_ref(),
                 is_fav,
                 playing == Some(m.stream_id),
                 true,
             );
+            let actions = &mut self.actions;
+            click.card.context_menu(|ui| {
+                let resume = progress.as_ref().and_then(|e| e.resume_at());
+                let play = match resume {
+                    Some(at) => format!("Continue at {}", crate::ui::fmt_time(at)),
+                    None => "Play".into(),
+                };
+                if ui.button(play).clicked() {
+                    actions.push(Action::PlayMovie(m.stream_id));
+                }
+                if resume.is_some() && ui.button("Play from the beginning").clicked() {
+                    actions.push(Action::RestartMovie(m.stream_id));
+                }
+                if progress.is_some() && ui.button("Mark as unwatched").clicked() {
+                    actions.push(Action::ClearProgress(ProgressKey::Movie(m.stream_id)));
+                }
+                if ui.button("Download").clicked() {
+                    actions.push(Action::DownloadMovie(m.clone()));
+                }
+            });
             if click.download {
                 self.actions.push(Action::DownloadMovie(m.clone()));
             } else if click.star {

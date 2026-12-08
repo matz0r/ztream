@@ -4,9 +4,10 @@
 use eframe::egui;
 
 use super::catalog::{self, Grid, NameSort};
-use super::{list_row, star_button};
+use super::{list_row_right, star_button};
 use crate::app::{Action, CatKey, Loadable, NowPlaying, Playing, ZtreamApp};
-use crate::xtream::{ContentKind, Series};
+use crate::progress::ProgressKey;
+use crate::xtream::{ContentKind, Episode, Series};
 
 /// State of the Series view. The opened series lives in the session
 /// (`Session::open_series`), since playing and downloading episodes use it.
@@ -175,11 +176,25 @@ impl ZtreamApp {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.is_fav_series(sr.series_id));
+            // The episode watched last, with its position (none for protected series).
+            let latest = self
+                .session
+                .as_ref()
+                .filter(|s| {
+                    !s.curation.is_protected(
+                        ContentKind::Series,
+                        sr.series_id,
+                        sr.category_id.as_deref(),
+                    )
+                })
+                .and_then(|s| s.progress.latest_episode(sr.series_id))
+                .cloned();
             let cover = self.logos.get(sr.cover.as_deref()).cloned();
             let click = catalog::poster_card(
                 ui,
                 &sr.name,
-                None,
+                latest.as_ref().and_then(|e| e.label.clone()),
+                latest.as_ref(),
                 grid.card,
                 cover.as_ref(),
                 is_fav,
@@ -306,6 +321,13 @@ impl ZtreamApp {
 
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         let row_h = 38.0;
+        // Where each episode was left off (protected series keep none).
+        let protected = s.curation.is_protected(
+            ContentKind::Series,
+            open.series.series_id,
+            open.series.category_id.as_deref(),
+        );
+        let progress_of = |ep: &Episode| (!protected).then(|| s.progress.episode(&ep.id)).flatten();
         egui::ScrollArea::vertical()
             .id_salt("series_episodes")
             .auto_shrink(false)
@@ -316,14 +338,34 @@ impl ZtreamApp {
                         .episode_num
                         .map(|n| format!("{n:>3}. "))
                         .unwrap_or_default();
-                    let r = list_row(ui, sel, &format!("{num}{}", ep.title), row_h);
+                    let progress = progress_of(ep);
+                    let right = progress.map(catalog::progress_text).unwrap_or_default();
+                    let r = list_row_right(ui, sel, &format!("{num}{}", ep.title), &right, row_h);
+                    if let Some(e) = progress {
+                        catalog::paint_row_progress(ui, r.rect, e, sel);
+                    }
                     let r = match &ep.info.plot {
                         Some(plot) => r.on_hover_text(plot),
                         None => r,
                     };
                     r.context_menu(|ui| {
-                        if ui.button("Play").clicked() {
+                        let resume = progress.and_then(|e| e.resume_at());
+                        let play = match resume {
+                            Some(at) => format!("Continue at {}", crate::ui::fmt_time(at)),
+                            None => "Play".into(),
+                        };
+                        if ui.button(play).clicked() {
                             actions.push(Action::PlayEpisode(ep.clone()));
+                            ui.close();
+                        }
+                        if resume.is_some() && ui.button("Play from the beginning").clicked() {
+                            actions.push(Action::RestartEpisode(ep.clone()));
+                            ui.close();
+                        }
+                        if progress.is_some() && ui.button("Mark as unwatched").clicked() {
+                            actions.push(Action::ClearProgress(ProgressKey::Episode(
+                                ep.id.clone(),
+                            )));
                             ui.close();
                         }
                         if ui.button("Download").clicked() {

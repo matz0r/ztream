@@ -7,6 +7,7 @@ use crate::config::{Config, Profile};
 use crate::curation::{AccountCuration, CurationStore};
 use crate::favorites::{self, Favorites, FavoritesStore};
 use crate::player::{Player, PlayerEvent};
+use crate::progress::{AccountProgress, ProgressKey, ProgressStore};
 use crate::xtream::*;
 
 pub enum Loadable<T> {
@@ -99,6 +100,8 @@ pub struct Session {
     pub curation_rev: u64,
     /// Protected entries are shown (the PIN was entered this session).
     pub unlocked: bool,
+    /// Where movies and episodes were left off (never protected ones).
+    pub progress: AccountProgress,
 }
 
 impl Session {
@@ -200,6 +203,83 @@ impl SettingsSection {
     }
 }
 
+/// The movie or episode playing now, whose position is being remembered.
+pub struct Watching {
+    pub key: ProgressKey,
+    category: Option<String>,
+    series_id: Option<i64>,
+    label: Option<String>,
+    /// Seek here once the file is loaded.
+    resume: Option<f64>,
+    /// Don't record before this (the resume seek may not have landed yet).
+    hold_until: Instant,
+    /// The in-memory position changed since the last write to disk.
+    dirty: bool,
+    saved_at: Instant,
+}
+
+impl Watching {
+    fn new(
+        progress: &AccountProgress,
+        key: ProgressKey,
+        category: Option<String>,
+        series_id: Option<i64>,
+        label: Option<String>,
+        resume: bool,
+    ) -> Self {
+        let resume = resume
+            .then(|| progress.get(&key).and_then(|e| e.resume_at()))
+            .flatten();
+        Self {
+            key,
+            category,
+            series_id,
+            label,
+            resume,
+            hold_until: Instant::now(),
+            dirty: false,
+            saved_at: Instant::now(),
+        }
+    }
+
+    fn entry(&self, pos: f64, duration: f64) -> crate::progress::Entry {
+        crate::progress::Entry {
+            pos,
+            duration,
+            updated: crate::progress::now(),
+            category: self.category.clone(),
+            series_id: self.series_id,
+            label: self.label.clone(),
+        }
+    }
+
+    fn is_protected(&self, curation: &AccountCuration) -> bool {
+        let cat = self.category.as_deref();
+        match (&self.key, self.series_id) {
+            (ProgressKey::Movie(id), _) => curation.is_protected(ContentKind::Movies, *id, cat),
+            (ProgressKey::Episode(_), Some(sid)) => {
+                curation.is_protected(ContentKind::Series, sid, cat)
+            }
+            (ProgressKey::Episode(_), None) => false,
+        }
+    }
+}
+
+/// Drop the positions of items that are protected now. Returns `true` if any were.
+fn forget_protected(progress: &mut AccountProgress, curation: &AccountCuration) -> bool {
+    progress.forget_protected(|movie, e| {
+        let cat = e.category.as_deref();
+        match (movie, e.series_id) {
+            (Some(id), _) => curation.is_protected(ContentKind::Movies, id, cat),
+            (None, Some(sid)) => curation.is_protected(ContentKind::Series, sid, cat),
+            (None, None) => false,
+        }
+    })
+}
+
+/// Write the position to disk this often while playing.
+const PROGRESS_SAVE_EVERY: Duration = Duration::from_secs(15);
+
 /// Retry state for a live stream that dropped.
 pub struct Reconnect {
     pub attempt: u32,
@@ -213,11 +293,19 @@ const MAX_RECONNECTS: u32 = 10;
 pub enum Action {
     Connect(Profile),
     Logout,
+    /// Play a movie, continuing where it was left off.
     PlayMovie(i64),
+    /// Play a movie from the beginning.
+    RestartMovie(i64),
     OpenSeries(Series),
     CloseSeries,
     SelectSeason(i64),
+    /// Play an episode of the open series, continuing where it was left off.
     PlayEpisode(Episode),
+    /// Play an episode from the beginning.
+    RestartEpisode(Episode),
+    /// Forget where a movie or episode was left off.
+    ClearProgress(ProgressKey),
     Zap(i32),
     TogglePause,
     SeekRelative(f64),
@@ -259,6 +347,9 @@ pub struct ZtreamApp {
     pub config: Config,
     pub favorites: FavoritesStore,
     pub curation: CurationStore,
+    pub progress: ProgressStore,
+    /// The movie or episode whose position is being remembered.
+    pub watching: Option<Watching>,
     pub logos: crate::logos::Logos,
     pub downloads: crate::downloads::Downloads,
     /// The downloads window is open.
@@ -351,6 +442,8 @@ impl ZtreamApp {
             config,
             favorites: FavoritesStore::load(),
             curation: CurationStore::load(),
+            progress: ProgressStore::load(),
+            watching: None,
             logos,
             downloads,
             show_downloads: false,
@@ -577,6 +670,11 @@ impl ZtreamApp {
                 );
                 let favorites = self.favorites.get(&fav_account);
                 let curation = self.curation.get(&fav_account);
+                let mut progress = self.progress.get(&fav_account);
+                // Items protected since the last run (or by hand-edited files).
+                if forget_protected(&mut progress, &curation) {
+                    let _ = self.progress.set(&fav_account, &progress);
+                }
                 let mut session = Session {
                     profile,
                     client,
@@ -593,10 +691,12 @@ impl ZtreamApp {
                     curation,
                     curation_rev: 0,
                     unlocked: false,
+                    progress,
                 };
                 session.sync_favorite_lists();
                 // Switching accounts: stop whatever the old one was playing.
                 if self.session.is_some() {
+                    self.stop_watching(false);
                     if let Some(p) = &mut self.player {
                         p.stop();
                     }
@@ -653,6 +753,8 @@ impl ZtreamApp {
     }
 
     fn play_url(&mut self, url: String, np: NowPlaying) {
+        // Remember where the previous movie or episode was left off.
+        self.stop_watching(false);
         match &mut self.player {
             Some(p) => {
                 p.load(&url);
@@ -688,6 +790,7 @@ impl ZtreamApp {
                 });
             }
             Action::Logout => {
+                self.stop_watching(false);
                 if let Some(p) = &mut self.player {
                     p.stop();
                 }
@@ -722,27 +825,21 @@ impl ZtreamApp {
                     }
                 }
             }
-            Action::PlayMovie(stream_id) => {
-                let Some(s) = &self.session else { return };
-                let movie = s
-                    .vod
-                    .values()
-                    .filter_map(|l| l.ready())
-                    .flat_map(|l| l.iter())
-                    .find(|m| m.stream_id == stream_id)
-                    .cloned();
-                let (title, ext) = movie
-                    .map(|m| (m.name, m.container_extension))
-                    .unwrap_or_else(|| (format!("Movie {stream_id}"), None));
-                let url = s.client.movie_url(stream_id, ext.as_deref());
-                self.play_url(
-                    url,
-                    NowPlaying {
-                        what: Playing::Movie { stream_id },
-                        title,
-                    },
-                );
-                self.request_vod_info(stream_id);
+            Action::PlayMovie(stream_id) => self.play_movie(stream_id, true),
+            Action::RestartMovie(stream_id) => self.play_movie(stream_id, false),
+            Action::PlayEpisode(ep) => self.play_episode(ep, true),
+            Action::RestartEpisode(ep) => self.play_episode(ep, false),
+            Action::ClearProgress(key) => {
+                let Some(s) = &mut self.session else { return };
+                if s.progress.remove(&key)
+                    && let Err(e) = self.progress.set(&s.fav_account, &s.progress)
+                {
+                    self.set_status(format!("Could not save positions: {e:#}"), true);
+                }
+                // Playing it right now: stop remembering it for this time.
+                if self.watching.as_ref().is_some_and(|w| w.key == key) {
+                    self.watching = None;
+                }
             }
             Action::OpenSeries(series) => {
                 let Some(s) = &mut self.session else { return };
@@ -766,25 +863,6 @@ impl ZtreamApp {
                 if let Some(open) = self.session.as_mut().and_then(|s| s.open_series.as_mut()) {
                     open.season = Some(season);
                 }
-            }
-            Action::PlayEpisode(ep) => {
-                let Some(s) = &self.session else { return };
-                let Some(open) = &s.open_series else { return };
-                let season = ep.season.or(open.season).unwrap_or(0);
-                let num = ep
-                    .episode_num
-                    .map(|n| format!("E{n:02}"))
-                    .unwrap_or_default();
-                let title = format!("{} · S{season:02}{num} · {}", open.series.name, ep.title);
-                let url = s
-                    .client
-                    .episode_url(&ep.id, ep.container_extension.as_deref());
-                let what = Playing::Episode {
-                    series_id: open.series.series_id,
-                    episode_id: ep.id.clone(),
-                    plot: ep.info.plot.clone(),
-                };
-                self.play_url(url, NowPlaying { what, title });
             }
             Action::Zap(delta) => self.zap(delta),
             Action::ToggleFavLive(item) => {
@@ -839,6 +917,7 @@ impl ZtreamApp {
                 }
             }
             Action::Stop => {
+                self.stop_watching(false);
                 if let Some(p) = &mut self.player {
                     p.stop();
                 }
@@ -937,6 +1016,133 @@ impl ZtreamApp {
                 }
             }
         }
+    }
+
+    /// Play a movie; with `resume`, continue where it was left off.
+    fn play_movie(&mut self, stream_id: i64, resume: bool) {
+        let Some(s) = &self.session else { return };
+        let movie = s
+            .vod
+            .values()
+            .filter_map(|l| l.ready())
+            .flat_map(|l| l.iter())
+            .find(|m| m.stream_id == stream_id)
+            .cloned();
+        let (title, ext, category) = movie
+            .map(|m| (m.name, m.container_extension, m.category_id))
+            .unwrap_or_else(|| (format!("Movie {stream_id}"), None, None));
+        let url = s.client.movie_url(stream_id, ext.as_deref());
+        let protected =
+            s.curation
+                .is_protected(ContentKind::Movies, stream_id, category.as_deref());
+        let watching = (!protected).then(|| {
+            Watching::new(
+                &s.progress,
+                ProgressKey::Movie(stream_id),
+                category,
+                None,
+                None,
+                resume,
+            )
+        });
+        self.play_url(
+            url,
+            NowPlaying {
+                what: Playing::Movie { stream_id },
+                title,
+            },
+        );
+        self.start_watching(watching);
+        self.request_vod_info(stream_id);
+    }
+
+    /// Play an episode of the open series; with `resume`, continue where it was left off.
+    fn play_episode(&mut self, ep: Episode, resume: bool) {
+        let Some(s) = &self.session else { return };
+        let Some(open) = &s.open_series else { return };
+        let season = ep.season.or(open.season).unwrap_or(0);
+        let num = ep
+            .episode_num
+            .map(|n| format!("E{n:02}"))
+            .unwrap_or_default();
+        let title = format!("{} · S{season:02}{num} · {}", open.series.name, ep.title);
+        let url = s
+            .client
+            .episode_url(&ep.id, ep.container_extension.as_deref());
+        let series_id = open.series.series_id;
+        let category = open.series.category_id.clone();
+        let protected =
+            s.curation
+                .is_protected(ContentKind::Series, series_id, category.as_deref());
+        let watching = (!protected).then(|| {
+            Watching::new(
+                &s.progress,
+                ProgressKey::Episode(ep.id.clone()),
+                category,
+                Some(series_id),
+                Some(format!("S{season:02}{num}")),
+                resume,
+            )
+        });
+        let what = Playing::Episode {
+            series_id,
+            episode_id: ep.id.clone(),
+            plot: ep.info.plot.clone(),
+        };
+        self.play_url(url, NowPlaying { what, title });
+        self.start_watching(watching);
+    }
+
+    fn start_watching(&mut self, watching: Option<Watching>) {
+        // Only if the stream is actually loading (the player may be unavailable).
+        if self.player.is_some() {
+            self.watching = watching;
+        }
+    }
+
+    /// Take the current position of the movie or episode into the session's
+    /// progress, and write it to disk now and then (or now, with `save_now`).
+    fn record_progress(&mut self, save_now: bool) {
+        let Some(w) = &mut self.watching else { return };
+        let Some(s) = &mut self.session else { return };
+        let playing = self.player.as_ref().filter(|p| p.state.active);
+        if let Some(p) = playing
+            && self.loaded_at.is_some()
+            && w.resume.is_none()
+            && Instant::now() >= w.hold_until
+            && let (Some(pos), Some(duration)) = (p.state.time_pos, p.state.duration)
+        {
+            let changed = s
+                .progress
+                .get(&w.key)
+                .is_none_or(|e| (e.pos - pos).abs() >= 1.0 || e.duration != duration);
+            if changed {
+                s.progress.insert(&w.key, w.entry(pos, duration));
+                w.dirty = true;
+            }
+        }
+        if w.dirty && (save_now || w.saved_at.elapsed() >= PROGRESS_SAVE_EVERY) {
+            w.dirty = false;
+            w.saved_at = Instant::now();
+            if let Err(e) = self.progress.set(&s.fav_account, &s.progress) {
+                eprintln!("ztream: could not save playback positions: {e:#}");
+            }
+        }
+    }
+
+    /// Stop remembering the current movie or episode, saving where it was left
+    /// off (`ended`: it played to the end, so it counts as watched).
+    fn stop_watching(&mut self, ended: bool) {
+        if ended
+            && let Some(w) = &mut self.watching
+            && let Some(s) = &mut self.session
+            && let Some(duration) = s.progress.get(&w.key).map(|e| e.duration)
+        {
+            s.progress.insert(&w.key, w.entry(duration, duration));
+            w.dirty = true;
+        }
+        self.record_progress(true);
+        self.watching = None;
     }
 
     /// Queue a download into the configured folder and report it in the status line.
@@ -1076,6 +1282,19 @@ impl ZtreamApp {
         if let Err(e) = self.curation.set(&s.fav_account, &s.curation) {
             self.set_status(format!("Could not save order and filters: {e:#}"), true);
         }
+        // Protected items keep no playback position: forget what is there and stop
+        // remembering the one playing, if it just became protected.
+        let Some(s) = &mut self.session else { return };
+        if self
+            .watching
+            .as_ref()
+            .is_some_and(|w| w.is_protected(&s.curation))
+        {
+            self.watching = None;
+        }
+        if forget_protected(&mut s.progress, &s.curation) {
+            let _ = self.progress.set(&s.fav_account, &s.progress);
+        }
     }
 
     /// Play a channel; PgUp/PgDn will zap within `cat_key`'s list.
@@ -1201,6 +1420,16 @@ impl ZtreamApp {
                 PlayerEvent::FileLoaded => {
                     self.status = None;
                     self.loaded_at = Some(Instant::now());
+                    // Continue where the movie or episode was left off.
+                    if let Some(w) = &mut self.watching
+                        && let Some(at) = w.resume.take()
+                        && let Some(p) = &mut self.player
+                    {
+                        p.seek_absolute(at);
+                        w.hold_until = Instant::now() + Duration::from_secs(3);
+                        let at = crate::ui::fmt_time(at);
+                        self.set_status(format!("Continuing at {at}"), false);
+                    }
                 }
                 // Live streams drop now and then: reconnect with backoff instead of giving up.
                 PlayerEvent::Ended(err) if live && self.current_url.is_some() => {
@@ -1233,9 +1462,10 @@ impl ZtreamApp {
                     }
                 }
                 PlayerEvent::Ended(Some(err)) => {
+                    self.stop_watching(false);
                     self.set_status(format!("Playback failed: {err}"), true)
                 }
-                PlayerEvent::Ended(None) => {}
+                PlayerEvent::Ended(None) => self.stop_watching(true),
             }
         }
     }
@@ -1338,6 +1568,7 @@ impl eframe::App for ZtreamApp {
         self.handle_responses();
         self.logos.poll();
         self.handle_player_events();
+        self.record_progress(false);
         self.maybe_reconnect(&ctx);
         self.maybe_refresh_epg();
         self.poll_update();
@@ -1368,6 +1599,7 @@ impl eframe::App for ZtreamApp {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.stop_watching(false);
         self.save_config();
         self.downloads.shutdown();
         if let Some(p) = &mut self.player {

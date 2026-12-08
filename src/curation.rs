@@ -148,6 +148,13 @@ impl AccountCuration {
         }
     }
 
+    /// Whether an entry is protected, by itself or through its category.
+    pub fn is_protected(&self, kind: ContentKind, id: i64, category: Option<&str>) -> bool {
+        let rules = self.kind(kind);
+        rules.item_bucket(id) == Bucket::Protected
+            || category.is_some_and(|c| rules.cat_bucket(c) == Bucket::Protected)
+    }
+
     pub fn kind_mut(&mut self, kind: ContentKind) -> &mut KindRules {
         match kind {
             ContentKind::Live => &mut self.live,

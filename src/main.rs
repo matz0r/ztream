@@ -9,6 +9,7 @@ mod favorites;
 mod install;
 mod logos;
 mod player;
+mod progress;
 mod ui;
 mod update;
 mod xtream;

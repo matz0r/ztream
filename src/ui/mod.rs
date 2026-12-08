@@ -24,6 +24,24 @@ pub fn list_row(ui: &mut egui::Ui, selected: bool, text: &str, height: f32) -> e
     ))
 }
 
+/// Like [`list_row`], with weak text on the right.
+pub fn list_row_right(
+    ui: &mut egui::Ui,
+    selected: bool,
+    text: &str,
+    right: &str,
+    height: f32,
+) -> egui::Response {
+    let right = egui::RichText::new(right).weak().size(12.0);
+    ui.add(
+        egui::Button::selectable(selected, text)
+            .truncate()
+            .right_text(right)
+            .corner_radius(10.0)
+            .min_size(egui::vec2(ui.available_width(), height)),
+    )
+}
+
 /// Width reserved on the left of a row for the favorite star.
 fn star_slot(height: f32) -> f32 {
     height * 0.8
