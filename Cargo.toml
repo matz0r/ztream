@@ -3,6 +3,10 @@ name = "ztream"
 version = "0.1.1"
 edition = "2024"
 
+[build-dependencies]
+# Embeds assets/ztream.ico into ztream.exe (build.rs); only used for Windows targets
+winresource = "0.1.34"
+
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
