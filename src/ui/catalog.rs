@@ -8,6 +8,10 @@ use crate::app::{CatKey, Loadable, Session, ZtreamApp};
 use crate::progress::Entry;
 use crate::xtream::ContentKind;
 
+/// What a view's cached search + sort result was computed for: category, search text,
+/// list length, sort order and the progress/lock state it depends on.
+pub type FilterKey<S> = (CatKey, String, usize, S, (u64, bool));
+
 impl ZtreamApp {
     /// Draw the browse window (one separate OS window) if a view is selected.
     /// Switching between Live TV, Movies and Series changes its content in place.

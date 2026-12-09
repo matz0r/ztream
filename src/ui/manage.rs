@@ -490,7 +490,7 @@ impl ZtreamApp {
 
         let Some(s) = &self.session else { return };
         let cat = CatKey::Id(picked.clone());
-        let rows: Result<Option<Vec<(i64, String, Option<String>)>>, String> = match kind {
+        let rows: Result<Option<Vec<Row>>, String> = match kind {
             ContentKind::Live => rows_of(s.live.get(&cat), |c| {
                 (c.stream_id, c.name.clone(), c.stream_icon.clone())
             }),
@@ -577,12 +577,14 @@ impl ZtreamApp {
     }
 }
 
+/// One row of the item list: id, name and icon URL.
+type Row = (i64, String, Option<String>);
+
 /// Rows of a loaded list, `Ok(None)` while it is loading.
-#[allow(clippy::type_complexity)]
 fn rows_of<T>(
     list: Option<&Loadable<Vec<T>>>,
-    row: impl Fn(&T) -> (i64, String, Option<String>),
-) -> Result<Option<Vec<(i64, String, Option<String>)>>, String> {
+    row: impl Fn(&T) -> Row,
+) -> Result<Option<Vec<Row>>, String> {
     match list {
         Some(Loadable::Ready(l)) => Ok(Some(l.iter().map(row).collect())),
         Some(Loadable::Failed(e)) => Err(e.clone()),

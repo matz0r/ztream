@@ -17,7 +17,7 @@ pub struct MoviesWindow {
     sort: Sort,
     /// Cached search + sort result: indices into the current category's list.
     filtered: Vec<usize>,
-    filter_key: Option<(CatKey, String, usize, Sort, (u64, bool))>,
+    filter_key: Option<catalog::FilterKey<Sort>>,
 }
 
 /// Sort orders offered in the dropdown (what the Xtream data supports).

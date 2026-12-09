@@ -99,7 +99,14 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" ztream-*.tar.gz ztream-*.zip
-          --repo "$GITHUB_REPOSITORY"
-          --title "ztream $GITHUB_REF_NAME" --generate-notes
+        # The release may already exist (created by hand with its own notes, which
+        # also pushes the tag): then only attach the archives to it.
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" ztream-*.tar.gz ztream-*.zip \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" ztream-*.tar.gz ztream-*.zip \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ztream $GITHUB_REF_NAME" --generate-notes
+          fi
