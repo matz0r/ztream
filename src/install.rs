@@ -44,7 +44,7 @@ mod unix {
     use std::process::Command;
 
     const DESKTOP_ENTRY: &str = include_str!("../assets/ztream.desktop");
-    const ICONS: [(&str, &[u8]); 1] = [("scalable/apps/ztream.svg", crate::LOGO_SVG)];
+    const ICONS: [(&str, &[u8]); 1] = [("scalable/apps/ztream.svg", crate::ICON_SVG)];
 
     /// Where an installation lives.
     pub struct Location {
@@ -391,7 +391,16 @@ mod tests {
         let entry = fs::read_to_string(location.desktop_entry()).unwrap();
         let exec = format!("Exec={}", location.binary.display());
         assert!(entry.lines().any(|l| l == exec), "{entry}");
-        assert!(location.icons.join("scalable/apps/ztream.svg").exists());
+        let icon = fs::read(location.icons.join("scalable/apps/ztream.svg")).unwrap();
+        let image = egui_extras::image::load_svg_bytes_with_size(
+            &icon,
+            eframe::egui::load::SizeHint::Width(64),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(image.size, [64, 64]);
+        assert_eq!(image[(32, 0)].a(), 0);
+        assert_eq!(image[(32, 63)].a(), 0);
 
         // Installing the installed binary again leaves it intact.
         location.install(&location.binary).unwrap();
