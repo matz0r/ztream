@@ -20,11 +20,11 @@ impl ZtreamApp {
         let Some(s) = &self.session else { return };
         let bar_fill = egui::Color32::from_gray(22);
         egui::Panel::top("top_bar")
-            .exact_size(56.0)
+            .exact_size(68.0)
             .frame(
                 egui::Frame::new()
                     .fill(bar_fill)
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
             )
             .show(ui, |ui| {
                 let rect = ui.max_rect();
@@ -76,33 +76,15 @@ impl ZtreamApp {
                         .max_rect(left)
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                lui.add(crate::logo().max_height(36.0));
-                lui.add_space(6.0);
+                lui.spacing_mut().item_spacing.x = 10.0;
+                lui.add(crate::logo().fit_to_exact_size(egui::vec2(48.0, 40.0)));
                 lui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add_space(2.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add(
-                        egui::Label::new(egui::RichText::new(&s.profile.name).strong().size(15.0))
+                        egui::Label::new(egui::RichText::new(&s.profile.name).strong().size(16.0))
                             .truncate(),
                     );
-                    let u = &s.auth.user_info;
-                    let exp = u
-                        .exp_date
-                        .map(fmt_date)
-                        .unwrap_or_else(|| "unlimited".into());
-                    let cons = match (u.active_cons, u.max_connections) {
-                        (Some(a), Some(m)) => format!(" · {a}/{m} conn."),
-                        (None, Some(m)) => format!(" · max {m} conn."),
-                        _ => String::new(),
-                    };
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("until {exp}{cons}"))
-                                .weak()
-                                .small(),
-                        )
-                        .truncate(),
-                    );
+                    account_details(ui, &s.auth.user_info);
                 });
 
                 // Right: status + buttons.
@@ -180,6 +162,23 @@ impl ZtreamApp {
                 }
             });
     }
+}
+
+fn account_details(ui: &mut egui::Ui, user: &crate::xtream::UserInfo) {
+    let expiry = user
+        .exp_date
+        .map(|date| format!("Expires {}", fmt_date(date)))
+        .unwrap_or_else(|| "No expiry".into());
+    let muted = egui::Color32::from_gray(180);
+    ui.add(egui::Label::new(egui::RichText::new(expiry).size(11.0).color(muted)).truncate());
+
+    let connections = match (user.active_cons, user.max_connections) {
+        (Some(a), Some(m)) => format!("{a}/{m} connections"),
+        (None, Some(m)) => format!("Max {m} connections"),
+        _ => return,
+    };
+    let accent = egui::Color32::from_rgb(115, 211, 224);
+    ui.add(egui::Label::new(egui::RichText::new(connections).size(11.0).color(accent)).truncate());
 }
 
 #[derive(Clone, Copy)]
