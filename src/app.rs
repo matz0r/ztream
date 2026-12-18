@@ -368,8 +368,8 @@ pub enum Action {
     DownloadMovie(VodStream),
     /// Episodes of the open series.
     DownloadEpisodes(Vec<Episode>),
-    /// Show Live TV, Movies or Series in the browse window (or close it).
-    ToggleWindow(ContentKind),
+    /// Show Live TV, Movies or Series and bring the browse window forward.
+    OpenBrowse(ContentKind),
     /// Show the sort & filter manager in the browse window (or close it).
     ToggleManager,
 }
@@ -401,6 +401,8 @@ pub struct ZtreamApp {
     pub now_playing: Option<NowPlaying>,
     pub status: Option<(String, bool, Instant)>,
     pub fullscreen: bool,
+    #[cfg(target_os = "linux")]
+    x11_fullscreen: Option<crate::x11_fullscreen::X11Fullscreen>,
     /// The settings dialog is open (while connected).
     pub show_settings: bool,
     /// Section shown in the settings (dialog and start screen).
@@ -419,6 +421,8 @@ pub struct ZtreamApp {
     pub live_win: crate::ui::live_window::LiveWindow,
     pub movies_win: crate::ui::movies_window::MoviesWindow,
     pub series_win: crate::ui::series_window::SeriesWindow,
+    /// Request focus when the browse viewport is next drawn.
+    pub(crate) focus_browse: bool,
     /// The sort & filter manager (also shown in the browse window).
     pub manage_win: crate::ui::manage::ManageWindow,
     /// The PIN prompt for protected entries is open in the browse window.
@@ -490,6 +494,11 @@ impl ZtreamApp {
             now_playing: None,
             status: None,
             fullscreen: false,
+            #[cfg(target_os = "linux")]
+            x11_fullscreen: crate::x11_fullscreen::X11Fullscreen::new(cc).unwrap_or_else(|err| {
+                eprintln!("Could not monitor X11 fullscreen state: {err:#}");
+                None
+            }),
             show_settings: false,
             settings_section: SettingsSection::Profiles,
             playback_draft,
@@ -500,6 +509,7 @@ impl ZtreamApp {
             live_win: Default::default(),
             movies_win: Default::default(),
             series_win: Default::default(),
+            focus_browse: false,
             manage_win: Default::default(),
             unlock_prompt: None,
             auto_connecting,
@@ -750,7 +760,7 @@ impl ZtreamApp {
                 self.series_win = Default::default();
                 for (kind, was_open) in open {
                     if was_open {
-                        self.toggle_window(kind);
+                        self.show_browse_view(kind);
                     }
                 }
                 self.login_error = None;
@@ -799,6 +809,26 @@ impl ZtreamApp {
         }
     }
 
+    fn set_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(window) = &self.x11_fullscreen {
+            match window.request(fullscreen) {
+                Ok(()) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                    return;
+                }
+                Err(err) => eprintln!("Could not change X11 fullscreen state: {err:#}"),
+            }
+            self.x11_fullscreen = None;
+        }
+
+        self.fullscreen = fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+        if !fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        }
+    }
+
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Connect(profile) => {
@@ -830,8 +860,7 @@ impl ZtreamApp {
                 self.current_url = None;
                 self.reconnect = None;
                 self.previous_live = None;
-                self.fullscreen = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                self.set_fullscreen(ctx, false);
             }
             Action::Reload(kind, cat) => {
                 if let Some(s) = &mut self.session {
@@ -938,13 +967,11 @@ impl ZtreamApp {
                 }
             }
             Action::ToggleFullscreen => {
-                self.fullscreen = !self.fullscreen;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                self.set_fullscreen(ctx, !self.fullscreen);
             }
             Action::ExitFullscreen => {
                 if self.fullscreen {
-                    self.fullscreen = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    self.set_fullscreen(ctx, false);
                 }
             }
             Action::Stop => {
@@ -956,8 +983,16 @@ impl ZtreamApp {
                 self.current_url = None;
                 self.reconnect = None;
             }
-            Action::ToggleWindow(kind) => self.toggle_window(kind),
-            Action::ToggleManager => self.toggle_manager(),
+            Action::OpenBrowse(kind) => {
+                self.show_browse_view(kind);
+                self.focus_browse = true;
+                ctx.request_repaint();
+            }
+            Action::ToggleManager => {
+                self.toggle_manager();
+                self.focus_browse = self.manage_win.open;
+                ctx.request_repaint();
+            }
             Action::PreviousChannel => {
                 if let Some((id, cat)) = self.previous_live.take() {
                     self.play_live_in(id, cat);
@@ -1232,18 +1267,17 @@ impl ZtreamApp {
     }
 
     /// Switch the browse window to Live TV, Movies or Series, opening it if needed.
-    /// Clicking the view that is already shown closes the window.
-    pub fn toggle_window(&mut self, kind: ContentKind) {
-        let was_open = self.view_open() == Some(kind);
-        self.close_views();
-        if !was_open {
-            match kind {
-                ContentKind::Live => self.live_win.open = true,
-                ContentKind::Movies => self.movies_win.open = true,
-                ContentKind::Series => self.series_win.open = true,
-            }
-            self.request_categories(kind);
+    fn show_browse_view(&mut self, kind: ContentKind) {
+        if self.view_open() == Some(kind) {
+            return;
         }
+        self.close_views();
+        match kind {
+            ContentKind::Live => self.live_win.open = true,
+            ContentKind::Movies => self.movies_win.open = true,
+            ContentKind::Series => self.series_win.open = true,
+        }
+        self.request_categories(kind);
     }
 
     /// The content view currently shown in the browse window, if any.
@@ -1265,6 +1299,7 @@ impl ZtreamApp {
         self.movies_win.open = false;
         self.series_win.open = false;
         self.manage_win.open = false;
+        self.focus_browse = false;
     }
 
     /// Show the sort & filter manager in the browse window (or close it if shown).
@@ -1540,7 +1575,7 @@ impl ZtreamApp {
         if pressed(Key::Space) {
             self.actions.push(Action::TogglePause);
         }
-        if pressed(Key::F) || pressed(Key::F11) {
+        if pressed(Key::F) {
             self.actions.push(Action::ToggleFullscreen);
         }
         if pressed(Key::Escape) {
@@ -1596,6 +1631,20 @@ impl ZtreamApp {
 impl eframe::App for ZtreamApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "linux")]
+        if let Some(window) = &mut self.x11_fullscreen {
+            match window.poll() {
+                Ok(Some(fullscreen)) => self.fullscreen = fullscreen,
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!("Could not read X11 fullscreen state: {err:#}");
+                    self.x11_fullscreen = None;
+                }
+            }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.actions.push(Action::ToggleFullscreen);
+        }
         self.handle_responses();
         self.logos.poll();
         self.handle_player_events();

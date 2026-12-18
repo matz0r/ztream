@@ -93,3 +93,26 @@ Windows `.zip` (exe + `libmpv-2.dll`). The in-app updater (`src/update.rs`) down
 archive names, so keep them in sync. It reads the latest version from the redirect of
 `github.com/matz0r/ztream/releases/latest` (no API), and only the installed copy offers updates.
 Network test against the latest release: `cargo test -- --ignored downloads_latest_release`.
+
+## Local builds and disk usage
+
+On Linux (or a POSIX shell with the native Rust toolchain), use:
+
+```sh
+./build-local.sh
+./target/release/ztream
+```
+
+This builds a native release with the lockfile and keeps only the executable in
+`target/release/`. Its private temporary build directory is removed on success,
+failure or a handled interruption. Each invocation recompiles dependencies, so
+it trades build speed for disk space. Forced termination (SIGKILL) or power loss
+can leave `target/local-build.*` directories; remove those when no build is running.
+
+For frequent development, `cargo run`, `cargo build` and `cargo test` still cache
+artifacts. Dev/test builds disable debug symbols and incremental compilation to
+reduce their size. For debugging, use `CARGO_PROFILE_DEV_DEBUG=2 cargo build`.
+Cargo keeps separate outputs for profiles, targets, dependency versions and
+compiler/settings changes; those cached outputs can accumulate across builds.
+Use `cargo clean` when done with development to remove them (including binaries
+under `target/`). Plain Cargo commands do not run the script's automatic cleanup.

@@ -5247,7 +5247,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "ztream"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5258,6 +5258,7 @@ dependencies = [
  "flate2",
  "image",
  "libloading 0.9.1",
+ "raw-window-handle",
  "reqwest",
  "semver",
  "serde",
@@ -5267,6 +5268,7 @@ dependencies = [
  "toml",
  "windows-sys 0.61.2",
  "winresource",
+ "x11rb",
  "zip",
 ]
 

@@ -12,6 +12,8 @@ mod player;
 mod progress;
 mod ui;
 mod update;
+#[cfg(target_os = "linux")]
+mod x11_fullscreen;
 mod xtream;
 
 use eframe::egui;

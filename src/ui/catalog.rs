@@ -34,10 +34,18 @@ impl ZtreamApp {
                 .with_app_id("ztream-browse")
                 .with_inner_size([1100.0, 740.0])
                 .with_min_inner_size([640.0, 420.0]),
-            |ui, _class| {
+            |ui, class| {
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     self.close_views();
                     return;
+                }
+                if std::mem::take(&mut self.focus_browse) && class == egui::ViewportClass::Immediate
+                {
+                    if ui.ctx().input(|i| i.viewport().minimized == Some(true)) {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    }
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 match kind {
                     _ if manage => self.manage_view(ui),
@@ -136,47 +144,51 @@ pub fn category_column(
     // In the user's order, without hidden (and locked protected) categories.
     let cats = s.visible_categories(kind).unwrap_or_default();
     let query = cat_search.trim().to_lowercase();
-    let mut rows: Vec<(CatKey, String)> = Vec::new();
+    let rows: Vec<_> = cats
+        .iter()
+        .filter(|c| query.is_empty() || c.category_name.to_lowercase().contains(&query))
+        .collect();
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    let row_h = 36.0;
     if query.is_empty() {
-        rows.push((
-            CatKey::Favorites,
-            format!("Favorites  ({})", favorites_count(s, kind)),
-        ));
-        rows.push((CatKey::All, all_label.into()));
+        let favorites_selected = current == Some(&CatKey::Favorites);
+        let favorites_label = format!("Favorites  ({})", favorites_count(s, kind));
+        if super::star_label_row(ui, favorites_selected, &favorites_label, row_h).clicked()
+            && !favorites_selected
+        {
+            out.selected = Some(CatKey::Favorites);
+        }
+
+        let all_selected = current == Some(&CatKey::All);
+        let all_label = egui::RichText::new(all_label).strong();
+        if super::list_row(ui, all_selected, all_label, row_h).clicked() && !all_selected {
+            out.selected = Some(CatKey::All);
+        }
+
+        if !rows.is_empty() {
+            ui.separator();
+        }
     }
-    rows.extend(
-        cats.iter()
-            .filter(|c| query.is_empty() || c.category_name.to_lowercase().contains(&query))
-            .map(|c| {
-                let name = unlocked_name(&c.category_name, s.cat_unlocked(kind, &c.category_id));
-                (CatKey::Id(c.category_id.clone()), name)
-            }),
-    );
     if rows.is_empty() {
-        ui.label(egui::RichText::new("No matching categories").weak());
+        if !query.is_empty() {
+            ui.label(egui::RichText::new("No matching categories").weak());
+        }
         return out;
     }
 
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-    let row_h = 36.0;
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-        ui,
-        row_h,
-        rows.len(),
-        |ui, range| {
-            for (key, name) in &rows[range] {
-                let selected = current == Some(key);
-                let r = if *key == CatKey::Favorites {
-                    super::star_label_row(ui, selected, name, row_h)
-                } else {
-                    super::list_row(ui, selected, name, row_h)
-                };
-                if r.clicked() && !selected {
-                    out.selected = Some(key.clone());
+    egui::ScrollArea::vertical()
+        .id_salt("provider_categories")
+        .auto_shrink(false)
+        .show_rows(ui, row_h, rows.len(), |ui, range| {
+            for c in &rows[range] {
+                let key = CatKey::Id(c.category_id.clone());
+                let selected = current == Some(&key);
+                let name = unlocked_name(&c.category_name, s.cat_unlocked(kind, &c.category_id));
+                if super::list_row(ui, selected, &name, row_h).clicked() && !selected {
+                    out.selected = Some(key);
                 }
             }
-        },
-    );
+        });
     out
 }
 

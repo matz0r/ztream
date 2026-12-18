@@ -14,7 +14,12 @@ use eframe::egui;
 use eframe::egui::IntoAtoms as _;
 
 /// A full-width, single-line selectable list entry with left-aligned text.
-pub fn list_row(ui: &mut egui::Ui, selected: bool, text: &str, height: f32) -> egui::Response {
+pub fn list_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    text: impl Into<egui::WidgetText>,
+    height: f32,
+) -> egui::Response {
     ui.add(row_button(
         selected,
         text,
@@ -51,11 +56,12 @@ fn star_slot(height: f32) -> f32 {
 /// The trailing grow atom keeps the text left-aligned.
 fn row_button(
     selected: bool,
-    text: &str,
+    text: impl Into<egui::WidgetText>,
     width: f32,
     height: f32,
     leading: Option<f32>,
-) -> egui::Button<'_> {
+) -> egui::Button<'static> {
+    let text = text.into();
     let atoms: egui::Atoms<'_> = match leading {
         Some(w) => (
             egui::Atom::custom(egui::IdSalt::new("row_icon"), egui::vec2(w, w)),
@@ -80,7 +86,7 @@ pub fn star_label_row(
 ) -> egui::Response {
     let resp = ui.add(row_button(
         selected,
-        text,
+        egui::RichText::new(text).strong(),
         ui.available_width(),
         height,
         Some(star_slot(height)),

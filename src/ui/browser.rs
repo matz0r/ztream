@@ -29,28 +29,15 @@ impl ZtreamApp {
             .show(ui, |ui| {
                 let rect = ui.max_rect();
 
-                // Center: tabs choosing what the browse window shows (one shared window;
-                // clicking the active tab closes it).
+                // Center: tabs choosing what the shared browse window shows.
                 let kinds = [ContentKind::Live, ContentKind::Movies, ContentKind::Series];
-                let tip = |open: bool, name: &str| {
-                    if open {
-                        "Close the browse window".to_string()
-                    } else {
-                        format!("Browse {name}")
-                    }
-                };
-                let tips = [
-                    tip(self.live_win.open, "Live TV"),
-                    tip(self.movies_win.open, "movies"),
-                    tip(self.series_win.open, "series"),
-                ];
                 let tabs = [
                     Segment::new(TabIcon::Live, Some("Live TV"), self.live_win.open)
-                        .tooltip(&tips[0]),
+                        .tooltip("Browse Live TV"),
                     Segment::new(TabIcon::Movies, Some("Movies"), self.movies_win.open)
-                        .tooltip(&tips[1]),
+                        .tooltip("Browse movies"),
                     Segment::new(TabIcon::Series, Some("Series"), self.series_win.open)
-                        .tooltip(&tips[2]),
+                        .tooltip("Browse series"),
                 ];
                 let center_w = segment_group_width(ui, &tabs);
                 let center = egui::Rect::from_center_size(
@@ -63,7 +50,7 @@ impl ZtreamApp {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 if let Some(i) = segment_group(&mut cui, "tabs", &tabs) {
-                    actions.push(Action::ToggleWindow(kinds[i]));
+                    actions.push(Action::OpenBrowse(kinds[i]));
                 }
 
                 // Left: logo + account.
