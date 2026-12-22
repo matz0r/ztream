@@ -15,6 +15,7 @@ use crate::xtream::{ContentKind, Episode, Series};
 pub struct SeriesWindow {
     pub open: bool,
     category: Option<CatKey>,
+    reset_scroll: bool,
     search: String,
     cat_search: String,
     sort: NameSort,
@@ -81,6 +82,7 @@ impl ZtreamApp {
 
     fn series_select(&mut self, cat: CatKey) {
         self.series_win.category = Some(cat.clone());
+        self.series_win.reset_scroll = true;
         self.series_win.search.clear();
         self.request_items(ContentKind::Series, cat);
     }
@@ -172,7 +174,8 @@ impl ZtreamApp {
         };
         ui.add_space(8.0);
         let grid = Grid::new(ui);
-        grid.show(ui, series.len(), |ui, i| {
+        let reset_scroll = std::mem::take(&mut w.reset_scroll);
+        grid.show(ui, reset_scroll, series.len(), |ui, i| {
             let sr = &series[i];
             let is_fav = self
                 .session

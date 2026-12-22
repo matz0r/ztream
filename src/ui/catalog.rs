@@ -405,27 +405,27 @@ impl Grid {
     pub fn show(
         &self,
         ui: &mut egui::Ui,
+        reset_scroll: bool,
         count: usize,
         mut card: impl FnMut(&mut egui::Ui, usize),
     ) {
         let rows = count.div_ceil(self.cols);
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-            ui,
-            self.card.y + CARD_GAP,
-            rows,
-            |ui, range| {
-                for row in range {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = CARD_GAP;
-                        let start = row * self.cols;
-                        for i in start..(start + self.cols).min(count) {
-                            card(ui, i);
-                        }
-                    });
-                    ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
-                }
-            },
-        );
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
+        if reset_scroll {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll.show_rows(ui, self.card.y + CARD_GAP, rows, |ui, range| {
+            for row in range {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = CARD_GAP;
+                    let start = row * self.cols;
+                    for i in start..(start + self.cols).min(count) {
+                        card(ui, i);
+                    }
+                });
+                ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
+            }
+        });
     }
 }
 
@@ -720,4 +720,28 @@ fn round_icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Response
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
     .on_hover_text(tip)
+}
+
+#[test]
+fn grid_resets_only_when_requested() {
+    let ctx = egui::Context::default();
+    for reset in [None, Some(false), Some(true)] {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_max_size(egui::vec2(600.0, 400.0));
+            if let Some(reset) = reset {
+                let grid = Grid::new(ui);
+                let mut first = None;
+                grid.show(ui, reset, 500, |ui, i| {
+                    first.get_or_insert(i);
+                    ui.allocate_space(grid.card);
+                });
+                assert_eq!(first.unwrap() == 0, reset);
+            } else {
+                egui::ScrollArea::vertical()
+                    .vertical_scroll_offset(2000.0)
+                    .show(ui, |ui| ui.add_space(50000.0));
+            }
+        });
+        output.textures_delta.clear();
+    }
 }

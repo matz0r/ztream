@@ -11,6 +11,7 @@ use crate::xtream::{ContentKind, LiveStream};
 pub struct LiveWindow {
     pub open: bool,
     category: Option<CatKey>,
+    reset_scroll: bool,
     search: String,
     cat_search: String,
     sort: NameSort,
@@ -66,6 +67,7 @@ impl ZtreamApp {
 
     fn live_select(&mut self, cat: CatKey) {
         self.live_win.category = Some(cat.clone());
+        self.live_win.reset_scroll = true;
         self.live_win.search.clear();
         self.request_items(ContentKind::Live, cat);
     }
@@ -158,7 +160,8 @@ impl ZtreamApp {
         ui.add_space(8.0);
         // Logo cards: wider than tall, like the logos themselves.
         let grid = catalog::Grid::with(ui, 170.0, 0.68);
-        grid.show(ui, channels.len(), |ui, i| {
+        let reset_scroll = std::mem::take(&mut w.reset_scroll);
+        grid.show(ui, reset_scroll, channels.len(), |ui, i| {
             let ch = &channels[i];
             let is_fav = self
                 .session

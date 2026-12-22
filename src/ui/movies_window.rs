@@ -12,6 +12,7 @@ use crate::xtream::{ContentKind, VodStream};
 pub struct MoviesWindow {
     pub open: bool,
     category: Option<CatKey>,
+    reset_scroll: bool,
     search: String,
     cat_search: String,
     sort: Sort,
@@ -117,6 +118,7 @@ impl ZtreamApp {
 
     fn movies_select(&mut self, cat: CatKey) {
         self.movies_win.category = Some(cat.clone());
+        self.movies_win.reset_scroll = true;
         self.movies_win.search.clear();
         self.request_items(ContentKind::Movies, cat);
     }
@@ -209,7 +211,8 @@ impl ZtreamApp {
         };
         ui.add_space(8.0);
         let grid = Grid::new(ui);
-        grid.show(ui, movies.len(), |ui, i| {
+        let reset_scroll = std::mem::take(&mut w.reset_scroll);
+        grid.show(ui, reset_scroll, movies.len(), |ui, i| {
             let m = &movies[i];
             let s = self.session.as_ref();
             let is_fav = s.is_some_and(|s| s.is_fav_movie(m.stream_id));
